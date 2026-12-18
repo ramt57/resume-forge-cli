@@ -9,10 +9,13 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
+from resume_forge.renderer import RenderError, load_resume_input, render_resume
 from resume_forge.validator import validate_profile_file
 
 DEFAULT_PROFILE_PATH = Path("data/master_profile.json")
 EXAMPLE_PROFILE_PATH = Path("data/master_profile.example.json")
+DEFAULT_TEMPLATE_PATH = Path("templates/ats_classic.docx")
+DEFAULT_OUTPUT_PATH = Path("output/resume.docx")
 
 app = typer.Typer(
     name="resume-forge",
@@ -83,4 +86,51 @@ def validate(
         f"{len(profile.experience_pool)} experience, "
         f"{len(profile.projects_pool)} projects, "
         f"{len(profile.education)} education entries."
+    )
+
+
+@app.command("render")
+def render(
+    input_path: Annotated[
+        Path,
+        typer.Option(
+            "--input",
+            "-i",
+            help="Path to a MasterProfile or TailoredResume JSON file.",
+        ),
+    ] = DEFAULT_PROFILE_PATH,
+    template_path: Annotated[
+        Path,
+        typer.Option(
+            "--template",
+            "-t",
+            help="Path to the .docx template file.",
+        ),
+    ] = DEFAULT_TEMPLATE_PATH,
+    output_path: Annotated[
+        Path,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Destination path for the rendered .docx resume.",
+        ),
+    ] = DEFAULT_OUTPUT_PATH,
+) -> None:
+    """Render a MasterProfile or TailoredResume JSON deterministically into a .docx resume."""
+    try:
+        resume, source_kind = load_resume_input(input_path)
+        rendered_path = render_resume(resume, template_path, output_path)
+    except RenderError as exc:
+        console.print(f"[bold red]Render failed:[/bold red] {exc}")
+        if not input_path.exists() and input_path == DEFAULT_PROFILE_PATH:
+            console.print(
+                f"[dim]Tip: Copy {EXAMPLE_PROFILE_PATH} to {DEFAULT_PROFILE_PATH} "
+                "or pass --input with an explicit file path.[/dim]"
+            )
+        raise typer.Exit(code=1) from exc
+
+    source_label = "MasterProfile" if source_kind == "master_profile" else "TailoredResume"
+    console.print(
+        f"[bold green]Rendered {source_label}[/bold green] for "
+        f"[bold]{resume.basics.name}[/bold] → [cyan]{rendered_path}[/cyan]"
     )
