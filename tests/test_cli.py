@@ -10,6 +10,9 @@ from docx import Document
 from typer.testing import CliRunner
 
 from resume_forge.cli import app
+from resume_forge.llm.base import LLMConnectionError, LLMProvider, SchemaValidationError, T
+from resume_forge.renderer import find_unrendered_markers
+from resume_forge.schema import TailoredResume
 
 runner = CliRunner()
 
@@ -239,3 +242,252 @@ def test_cli_render_error_paths_exit_1_and_preserve_output(tmp_path: Path) -> No
     )
     assert res_bad_json.exit_code == 1
     assert "Invalid JSON" in res_bad_json.output
+
+
+class _FakeCLIProvider(LLMProvider):
+    model_name = "mock-tailor-model"
+
+    def __init__(self, outcomes: list[Any]) -> None:
+        self._outcomes = list(outcomes)
+
+    def generate_structured(self, prompt: str, response_model: type[T]) -> T:
+        outcome = self._outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if isinstance(outcome, TailoredResume):
+            return outcome  # type: ignore[return-value]
+        return response_model.model_validate(outcome)
+
+
+def _sample_tailored_resume() -> TailoredResume:
+    return TailoredResume.model_validate(
+        {
+            "basics": _valid_payload()["basics"],
+            "summary": "Backend engineer building reliable platforms.",
+            "summary_angle": "general",
+            "target_role": "Senior Backend Engineer",
+            "skills": {
+                "ai_llm_and_pipelines": ["Structured Outputs", "Prompt Evaluation"],
+                "languages": ["Python"],
+            },
+            "experience": [
+                {
+                    "id": "exp-1",
+                    "role": "Senior Engineer",
+                    "company": "Acme Cloud",
+                    "location": "Remote",
+                    "dates": "2022 - Present",
+                    "bullets": ["Improved service throughput by 25%."],
+                }
+            ],
+            "projects": [],
+            "education": _valid_payload()["education"],
+            "certifications": [],
+        }
+    )
+
+
+def test_cli_tailor_default_output_and_save_json_with_ats_template(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    ats_template = repo_root / "templates" / "ats_classic.docx"
+    assert ats_template.exists()
+
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "master_profile.json").write_text(
+        json.dumps(_valid_payload()),
+        encoding="utf-8",
+    )
+    jd_dir = tmp_path / "jds"
+    jd_dir.mkdir()
+    jd_file = jd_dir / "sample_jd.txt"
+    jd_file.write_text("Seeking a Senior Backend Engineer with Python skills.", encoding="utf-8")
+
+    captured: dict[str, Any] = {}
+
+    def _fake_create_provider(
+        provider_name: str | None = None, model: str | None = None
+    ) -> LLMProvider:
+        captured["provider_name"] = provider_name
+        captured["model"] = model
+        return _FakeCLIProvider([_sample_tailored_resume()])
+
+    monkeypatch.setattr("resume_forge.cli.create_provider", _fake_create_provider)
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "--provider",
+            "local",
+            "--model",
+            "qwen2.5:14b",
+            "--template",
+            str(ats_template),
+            "--save-json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert captured == {"provider_name": "local", "model": "qwen2.5:14b"}
+
+    expected_docx = tmp_path / "output" / "sample_jd_Resume.docx"
+    expected_json = tmp_path / "output" / "sample_jd_Resume.json"
+    assert expected_docx.exists()
+    assert expected_json.exists()
+    assert find_unrendered_markers(expected_docx.read_bytes()) == []
+
+    doc = Document(str(expected_docx))
+    full_text = "\n".join(p.text for p in doc.paragraphs)
+    assert "Alex Rivera" in full_text
+    assert "AI, LLM & Pipelines" in full_text
+    assert "Senior Engineer" in full_text
+    assert "2022 - Present" in full_text
+
+    saved_payload = json.loads(expected_json.read_text(encoding="utf-8"))
+    validated = TailoredResume.model_validate(saved_payload)
+    assert validated.target_role == "Senior Backend Engineer"
+
+
+def test_cli_tailor_custom_output_with_multidot_save_json(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+    jd_file = tmp_path / "role.md"
+    jd_file.write_text("# Backend Role\nPython & APIs.", encoding="utf-8")
+    template = _build_fixture_template(tmp_path / "tpl.docx")
+    custom_out = tmp_path / "out" / "my.v2.docx"
+
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: _FakeCLIProvider([_sample_tailored_resume()]),
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(custom_out),
+            "--save-json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert custom_out.exists()
+    assert (tmp_path / "out" / "my.v2.json").exists()
+
+
+def test_cli_tailor_error_paths_exit_1_and_write_no_files(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+    jd_file = tmp_path / "jd.txt"
+    jd_file.write_text("Backend role", encoding="utf-8")
+    template = _build_fixture_template(tmp_path / "tpl.docx")
+    out_docx = tmp_path / "out" / "resume.docx"
+    out_json = tmp_path / "out" / "resume.json"
+
+    # 1. Invalid JD extension
+    bad_jd = tmp_path / "jd.pdf"
+    bad_jd.write_text("Backend", encoding="utf-8")
+    res_bad_jd = runner.invoke(
+        app,
+        ["tailor", str(bad_jd), "-i", str(profile), "-t", str(template), "-o", str(out_docx)],
+    )
+    assert res_bad_jd.exit_code == 1
+    assert not out_docx.exists()
+
+    # 2. Missing provider configuration
+    for var in (
+        "RESUME_FORGE_PROVIDER",
+        "LOCAL_LLM_BASE_URL",
+        "LOCAL_LLM_MODEL",
+        "GEMINI_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    res_no_provider = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_docx),
+            "--save-json",
+        ],
+    )
+    assert res_no_provider.exit_code == 1
+    assert not out_docx.exists()
+    assert not out_json.exists()
+
+    # 3. Unreachable endpoint
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: _FakeCLIProvider(
+            [LLMConnectionError("Connection refused")]
+        ),
+    )
+    res_unreachable = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_docx),
+            "--save-json",
+        ],
+    )
+    assert res_unreachable.exit_code == 1
+    assert "Connection refused" in res_unreachable.output
+    assert not out_docx.exists()
+    assert not out_json.exists()
+
+    # 4. Retry exhaustion on repeated schema failures
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: _FakeCLIProvider(
+            [
+                SchemaValidationError("extra key"),
+                SchemaValidationError("extra key"),
+            ]
+        ),
+    )
+    res_exhausted = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_docx),
+            "--save-json",
+        ],
+    )
+    assert res_exhausted.exit_code == 1
+    normalized_output = " ".join(res_exhausted.output.split())
+    assert "2 attempts" in normalized_output
+    assert not out_docx.exists()
+    assert not out_json.exists()
