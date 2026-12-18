@@ -1,0 +1,26 @@
+# Personal career data, job descriptions, generated resumes, and secrets (NEVER commit)
+data/master_profile.json
+jds/*
+!jds/.gitkeep
+!jds/*.example.*
+output/*
+!output/.gitkeep
+.env
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# OS noise
+.DS_Store
+Thumbs.db
