@@ -246,3 +246,22 @@ def test_create_provider_missing_or_invalid_config_errors(
 
     with pytest.raises(LLMConfigError, match="GEMINI_API_KEY"):
         create_provider(provider_name="gemini", dotenv_path=empty_env)
+
+
+def test_create_provider_uses_cwd_dotenv_and_ignores_repo_dotenv(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in (
+        "RESUME_FORGE_PROVIDER",
+        "LOCAL_LLM_BASE_URL",
+        "LOCAL_LLM_MODEL",
+        "LOCAL_LLM_API_KEY",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(LLMConfigError, match="RESUME_FORGE_PROVIDER"):
+        create_provider()

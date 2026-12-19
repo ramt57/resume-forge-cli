@@ -64,6 +64,19 @@ Or generate a single variant to a custom path:
 uv run python templates/build_templates.py --variant modern --output /tmp/custom_modern.docx
 ```
 
+### Create Your Own Template
+
+Use `resume-forge import-template <sample_docx>` to convert an existing single-column `.docx` resume into a reusable, ATS-validated `docxtpl` template automatically, or author your own `.docx` template directly using the top-level `TailoredResume` Jinja2 placeholders:
+
+- `basics` (`name`, `location`, `email`, `phone`, `linkedin`, `github`, optional `google_play_dev`, optional `languages_spoken`)
+- `target_role` *(optional)*
+- `summary`
+- `skills` *(mapping of category label → list of skills)*
+- `experience` *(list of roles with `role`, `company`, `location`, `dates`, optional `company_context`, `bullets`)*
+- `projects` *(optional list of projects with `name`, `type`, optional `link`, `summary`, `tech_stack`)*
+- `education` *(list of entries with `degree`, `institution`, `location`, `dates`)*
+- `certifications` *(optional list of strings)*
+
 ## CLI Command Reference
 
 ### `init`
@@ -156,6 +169,25 @@ uv run resume-forge batch jds --force
 - Key flags: `--input/-i`, `--provider/-p`, `--model/-m`, `--template/-t`, `--output-dir/-o`, `--pdf`, `--style classic|modern`, `--save-json`, `--report/--no-report`, `--strict`, `--force`
 
 > **Tip**: In `batch`, switching `--template` or switching `--style` while `--pdf` is enabled automatically invalidates cached entries so stale artifacts are never reused.
+
+### `import-template`
+Convert a user-supplied sample resume `.docx` into a reusable, ATS-validated `docxtpl` template with Jinja2 placeholders matching `TailoredResume` (no PDF conversion or external OS binaries).
+
+```bash
+# Offline heuristic import (default: templates/<sample_stem>.docx, zero LLM calls)
+uv run resume-forge import-template sample.docx --output templates/custom.docx
+
+# Optional LLM-assisted section mapping for unconventional headings (with heuristic fallback)
+uv run resume-forge import-template sample.docx --provider local --model qwen2.5:14b --output templates/custom.docx
+
+# Overwrite an existing template or write despite ATS-safety warnings
+uv run resume-forge import-template sample.docx --output templates/custom.docx --force
+```
+
+- Positional argument: `<sample_docx>` (must exist and be a valid `.docx`)
+- Key flags: `--output/-o`, `--provider/-p` (`local` or `gemini`), `--model/-m`, `--force`
+
+> **Note**: By default `import-template` runs 100% offline. When `--provider` is explicitly passed, the full unredacted sample text is sent to that provider to classify sections, falling back cleanly to offline heuristics on error or invalid output. `--force` allows overwriting existing files and writing despite ATS warnings (tables, text boxes, sidebars, multi-column layouts), but never bypasses a failed render or unrendered-marker self-check. Inspect templates before committing them to tracked `templates/`.
 
 ## Privacy & Git Hygiene
 

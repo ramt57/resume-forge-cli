@@ -410,6 +410,21 @@ def test_readme_documents_principles_cli_privacy_and_tests() -> None:
         ".env",
         "uv run ruff check .",
         "uv run pytest",
+        "import-template",
+        "<sample_docx>",
+        "--output",
+        "--provider",
+        "--model",
+        "--force",
+        "Create Your Own Template",
+        "basics",
+        "target_role",
+        "summary",
+        "skills",
+        "experience",
+        "projects",
+        "education",
+        "certifications",
     ):
         assert expected.lower() in content.lower(), f"Missing '{expected}' in README.md"
 

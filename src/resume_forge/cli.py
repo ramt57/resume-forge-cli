@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 import typer
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
@@ -36,6 +37,13 @@ from resume_forge.pdf import (
 from resume_forge.renderer import RenderError, load_resume_input, render_resume
 from resume_forge.schema import MasterProfile, TailoredResume
 from resume_forge.tailor import TailoringError, load_job_description, tailor_resume
+from resume_forge.template_importer import (
+    MappingMode,
+    TemplateATSBlockedError,
+    TemplateImportError,
+    TemplateImportResult,
+    import_template,
+)
 from resume_forge.validator import ValidationResult, format_pydantic_errors, validate_profile_file
 from resume_forge.verifier import (
     CheckStatus,
@@ -1157,3 +1165,143 @@ def verify(
 
     if verification.has_failures:
         raise typer.Exit(code=1)
+
+
+_MAPPING_MODE_LABELS: dict[MappingMode, str] = {
+    "heuristic": "Offline Heuristic",
+    "llm": "LLM-Assisted",
+    "heuristic_fallback": "Offline Heuristic (LLM fallback)",
+}
+
+
+def _print_import_summary(result: TemplateImportResult, *, force: bool = False) -> None:
+    """Print a concise Rich summary for `resume-forge import-template`."""
+    table = Table(title="Template Import Summary", show_header=True, header_style="bold")
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+
+    table.add_row("Sample", str(result.sample_path))
+    table.add_row(
+        "Output",
+        str(result.output_path) if result.wrote_output else "[yellow]Not written[/yellow]",
+    )
+    table.add_row("Mapping Mode", _MAPPING_MODE_LABELS[result.mapping_mode])
+    table.add_row(
+        "Detected Sections",
+        ", ".join(result.detected_sections) if result.detected_sections else "None",
+    )
+    table.add_row(
+        "Mapped Tags",
+        ", ".join(result.mapped_tags) if result.mapped_tags else "None",
+    )
+    if result.skipped_sections:
+        table.add_row("Skipped Sections", ", ".join(result.skipped_sections))
+    table.add_row(
+        "Self-Check",
+        "[bold green]PASS[/bold green] (example + minimal profile, 0 unrendered markers)"
+        if result.self_check_passed
+        else "[bold red]FAIL[/bold red]",
+    )
+    console.print(table)
+
+    if result.ats_warnings:
+        warning_lines = [
+            f"- {rich_escape(f'[{item.code}] ({item.location}) {item.message}')}"
+            for item in result.ats_warnings
+        ]
+        if result.wrote_output and force:
+            warning_lines.append(
+                "\nWritten with --force despite ATS layout warnings. "
+                "Review reading order carefully."
+            )
+            title = "ATS-Safety Warnings (Written with --force)"
+        else:
+            warning_lines.append(
+                "\nNothing was written. Re-run with --force to write despite ATS layout warnings."
+            )
+            title = "ATS-Safety Warnings (Output Blocked)"
+        console.print(
+            Panel(
+                "\n".join(warning_lines),
+                title=title,
+                border_style="yellow",
+            )
+        )
+
+    if result.warnings:
+        console.print(
+            Panel(
+                "\n".join(f"- {rich_escape(note)}" for note in result.warnings),
+                title="Notes & Warnings",
+                border_style="cyan",
+            )
+        )
+
+    if result.wrote_output:
+        console.print(f"[bold green]Template ready:[/bold green] [cyan]{result.output_path}[/cyan]")
+        console.print(f"[dim]Test it with:[/dim] [bold]{result.test_command}[/bold]")
+        if result.output_path.parts and result.output_path.parts[0] == "templates":
+            console.print(
+                "[dim]Note: `templates/*.docx` is tracked in Git—inspect imported templates "
+                "or write to `output/` before committing if your sample had personal content.[/dim]"
+            )
+
+
+@app.command("import-template")
+def import_template_cmd(
+    sample_docx: Annotated[
+        Path,
+        typer.Argument(help="Path to a sample resume .docx file to convert into a template."),
+    ],
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Destination template path (default: templates/<sample_stem>.docx).",
+        ),
+    ] = None,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help=(
+                "Optional LLM provider ('local' or 'gemini') to assist section mapping. "
+                "Default: offline heuristic mode (zero LLM calls)."
+            ),
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            "-m",
+            help="Optional model override when --provider is set.",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Allow overwriting an existing output file or writing despite ATS warnings.",
+        ),
+    ] = False,
+) -> None:
+    """Convert a sample .docx resume into a reusable, ATS-validated docxtpl template."""
+    try:
+        result = import_template(
+            sample_docx,
+            output_path=output,
+            provider=provider,
+            model=model,
+            force=force,
+        )
+    except TemplateATSBlockedError as exc:
+        _print_import_summary(exc.result, force=False)
+        raise typer.Exit(code=1) from exc
+    except TemplateImportError as exc:
+        console.print(f"[bold red]Import failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _print_import_summary(result, force=force)

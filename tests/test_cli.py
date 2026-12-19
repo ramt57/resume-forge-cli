@@ -1575,3 +1575,245 @@ def test_tailor_and_batch_pdf_style_validation_and_cache_invalidation(
     assert b3.exit_code == 0, b3.output
     assert state["provider"].calls == []
     assert "SKIPPED" in b3.output
+
+
+def _write_cli_sample_docx(path: Path, *, with_table: bool = False) -> Path:
+    from docx import Document as DocxDocument
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+    from docx.shared import Inches, Pt
+
+    doc = DocxDocument()
+    for section in doc.sections:
+        section.top_margin = Inches(0.55)
+        section.bottom_margin = Inches(0.55)
+        section.left_margin = Inches(0.55)
+        section.right_margin = Inches(0.55)
+
+    name_p = doc.add_paragraph()
+    name_p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    nr = name_p.add_run("Jordan Sample")
+    nr.bold = True
+    nr.font.name = "Arial"
+    nr.font.size = Pt(16)
+    doc.add_paragraph("Austin, TX | jordan@example.com | +1 555-321-0000")
+
+    def _hdr(text: str) -> None:
+        hp = doc.add_paragraph()
+        r = hp.add_run(text)
+        r.bold = True
+        r.font.name = "Arial"
+
+    _hdr("SUMMARY")
+    doc.add_paragraph("SECRET_SAMPLE_SUMMARY_TEXT about building reliable services.")
+    _hdr("SKILLS")
+    sp = doc.add_paragraph()
+    sp.add_run("Languages: ").bold = True
+    sp.add_run("Python, Kotlin")
+    _hdr("EXPERIENCE")
+    ep = doc.add_paragraph()
+    ep.paragraph_format.tab_stops.add_tab_stop(Inches(7.4), WD_TAB_ALIGNMENT.RIGHT)
+    ep.add_run("Senior Engineer").bold = True
+    ep.add_run(" — Acme | Austin, TX\t2021 – Present")
+    doc.add_paragraph("Built offline tools.", style="List Bullet")
+    _hdr("EDUCATION")
+    doc.add_paragraph("B.S. CS — State U, Austin, TX\t2015 – 2019")
+    _hdr("INTERESTS")
+    doc.add_paragraph("Chess and cycling")
+
+    if with_table:
+        tbl = doc.add_table(rows=1, cols=2)
+        tbl.cell(0, 0).paragraphs[0].text = "Left col"
+        tbl.cell(0, 1).paragraphs[0].text = "Right col"
+
+    doc.save(str(path))
+    return path
+
+
+def test_import_template_cli_happy_path_and_default_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    sample = _write_cli_sample_docx(tmp_path / "my_resume.docx")
+
+    def _fail_if_called(*args: object, **kwargs: object) -> object:
+        raise AssertionError("create_provider must not be called without --provider")
+
+    monkeypatch.setattr("resume_forge.template_importer.create_provider", _fail_if_called)
+
+    res = runner.invoke(app, ["import-template", str(sample)])
+    assert res.exit_code == 0, res.output
+    default_out = tmp_path / "templates" / "my_resume.docx"
+    assert default_out.is_file()
+    assert "Offline Heuristic" in res.output
+    assert "header" in res.output
+    assert "summary" in res.output
+    assert "INTERESTS" in res.output
+    assert "SECRET_SAMPLE_SUMMARY_TEXT" not in res.output
+    assert "jordan@example.com" not in res.output
+    assert "uv run resume-forge render --template templates/my_resume.docx" in res.output
+
+    # Explicit -o and follow-up render with bundled example profile
+    custom_out = tmp_path / "custom" / "custom_tpl.docx"
+    res2 = runner.invoke(app, ["import-template", str(sample), "-o", str(custom_out)])
+    assert res2.exit_code == 0, res2.output
+    assert custom_out.is_file()
+    rendered = tmp_path / "out" / "test_custom.docx"
+    example_profile = (
+        Path(__file__).resolve().parent.parent / "data" / "master_profile.example.json"
+    )
+    render_res = runner.invoke(
+        app,
+        [
+            "render",
+            "--input",
+            str(example_profile),
+            "--template",
+            str(custom_out),
+            "--output",
+            str(rendered),
+        ],
+    )
+    assert render_res.exit_code == 0, render_res.output
+    assert rendered.is_file()
+
+
+def test_import_template_cli_overwrite_ats_and_invalid_inputs(tmp_path: Path) -> None:
+    clean = _write_cli_sample_docx(tmp_path / "clean.docx")
+    risky = _write_cli_sample_docx(tmp_path / "risky.docx", with_table=True)
+    target = tmp_path / "existing.docx"
+    target.write_bytes(b"KEEP_ME")
+
+    # Overwrite refused without --force
+    refused = runner.invoke(app, ["import-template", str(clean), "-o", str(target)])
+    assert refused.exit_code == 1
+    assert "already exists" in refused.output
+    assert target.read_bytes() == b"KEEP_ME"
+
+    # Overwrite allowed with --force
+    overwritten = runner.invoke(app, ["import-template", str(clean), "-o", str(target), "--force"])
+    assert overwritten.exit_code == 0, overwritten.output
+    assert target.read_bytes() != b"KEEP_ME"
+
+    # ATS warnings block without --force
+    risky_out = tmp_path / "risky_out.docx"
+    blocked = runner.invoke(app, ["import-template", str(risky), "-o", str(risky_out)])
+    assert blocked.exit_code == 1
+    assert not risky_out.exists()
+    assert "multi_column_table" in blocked.output
+    assert "--force" in blocked.output
+
+    # ATS warnings warn clearly and write with --force
+    forced = runner.invoke(app, ["import-template", str(risky), "-o", str(risky_out), "--force"])
+    assert forced.exit_code == 0, forced.output
+    assert risky_out.is_file()
+    assert "multi_column_table" in forced.output
+    assert "Written with --force" in forced.output
+
+    # Missing, non-.docx, corrupt
+    bad_txt = tmp_path / "notes.txt"
+    bad_txt.write_text("hi", encoding="utf-8")
+    corrupt = tmp_path / "broken.docx"
+    corrupt.write_bytes(b"not-a-zip")
+    for bad in (tmp_path / "missing.docx", bad_txt, corrupt):
+        r = runner.invoke(app, ["import-template", str(bad), "-o", str(tmp_path / "never.docx")])
+        assert r.exit_code == 1
+        assert not (tmp_path / "never.docx").exists()
+
+
+def test_import_template_cli_provider_mock_fallback_and_flag_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from resume_forge.llm import LLMConnectionError
+    from resume_forge.template_importer import (
+        LLMMappedSection,
+        LLMSectionMappingResponse,
+        inspect_sample_docx,
+    )
+
+    sample = _write_cli_sample_docx(tmp_path / "sample.docx")
+
+    # Unsupported --provider and --model without --provider
+    bad_prov = runner.invoke(
+        app,
+        ["import-template", str(sample), "-o", str(tmp_path / "a.docx"), "-p", "openai"],
+    )
+    assert bad_prov.exit_code == 1
+    assert "Unsupported provider" in bad_prov.output
+
+    bad_model = runner.invoke(
+        app,
+        ["import-template", str(sample), "-o", str(tmp_path / "b.docx"), "-m", "qwen2.5:14b"],
+    )
+    assert bad_model.exit_code == 1
+    assert "--model requires --provider" in bad_model.output
+
+    # Valid mocked --provider gemini --model custom-gemini
+    inspection = inspect_sample_docx(sample)
+    by_text = {b.text.strip(): b.index for b in inspection.blocks if not b.is_empty}
+    valid_resp = LLMSectionMappingResponse(
+        header_block_indices=[by_text["Austin, TX | jordan@example.com | +1 555-321-0000"]],
+        name_block_index=by_text["Jordan Sample"],
+        target_role_block_index=None,
+        languages_block_index=None,
+        sections=[
+            LLMMappedSection(
+                section_type="summary",
+                heading_label="SUMMARY",
+                heading_block_index=by_text["SUMMARY"],
+                body_block_indices=[
+                    by_text["SECRET_SAMPLE_SUMMARY_TEXT about building reliable services."]
+                ],
+            ),
+            LLMMappedSection(
+                section_type="education",
+                heading_label="EDUCATION",
+                heading_block_index=by_text["EDUCATION"],
+                body_block_indices=[by_text["B.S. CS — State U, Austin, TX\t2015 – 2019"]],
+            ),
+        ],
+    )
+    captured: list[tuple[str | None, str | None]] = []
+
+    class _FakeImporterProvider:
+        model_name = "custom-gemini"
+
+        def generate_structured(self, prompt: str, response_model: object) -> object:
+            return valid_resp
+
+    def _fake_factory(provider_name: str | None = None, model: str | None = None) -> object:
+        captured.append((provider_name, model))
+        return _FakeImporterProvider()
+
+    monkeypatch.setattr("resume_forge.template_importer.create_provider", _fake_factory)
+    llm_out = tmp_path / "llm_tpl.docx"
+    ok = runner.invoke(
+        app,
+        [
+            "import-template",
+            str(sample),
+            "-o",
+            str(llm_out),
+            "-p",
+            "gemini",
+            "-m",
+            "custom-gemini",
+        ],
+    )
+    assert ok.exit_code == 0, ok.output
+    assert captured == [("gemini", "custom-gemini")]
+    assert "LLM-Assisted" in ok.output
+    assert llm_out.is_file()
+
+    # Failing provider falls back cleanly with warning
+    def _failing_factory(provider_name: str | None = None, model: str | None = None) -> object:
+        raise LLMConnectionError("Local server offline")
+
+    monkeypatch.setattr("resume_forge.template_importer.create_provider", _failing_factory)
+    fb_out = tmp_path / "fb_tpl.docx"
+    fb = runner.invoke(app, ["import-template", str(sample), "-o", str(fb_out), "-p", "local"])
+    assert fb.exit_code == 0, fb.output
+    assert "LLM fallback" in fb.output
+    assert "Local server offline" in fb.output
+    assert fb_out.is_file()

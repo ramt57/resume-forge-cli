@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 
 from resume_forge.llm.base import LLMConfigError, LLMProvider
 from resume_forge.llm.gemini_provider import DEFAULT_GEMINI_MODEL, GeminiProvider
@@ -23,7 +23,9 @@ def create_provider(
     if dotenv_path is not None:
         load_dotenv(dotenv_path=dotenv_path, override=False)
     else:
-        load_dotenv(override=False)
+        discovered = find_dotenv(usecwd=True)
+        if discovered:
+            load_dotenv(dotenv_path=discovered, override=False)
 
     raw_provider = (
         provider_name if provider_name is not None else os.getenv("RESUME_FORGE_PROVIDER")
