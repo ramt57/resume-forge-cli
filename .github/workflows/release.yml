@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            built_name: resume-forge
+            artifact_name: resume-forge-linux
+          - os: macos-latest
+            built_name: resume-forge
+            artifact_name: resume-forge-macos
+          - os: windows-latest
+            built_name: resume-forge.exe
+            artifact_name: resume-forge-windows.exe
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies (including packaging group)
+        run: uv sync --dev --group packaging
+
+      - name: Generate ATS-safe DOCX templates
+        run: uv run python templates/build_templates.py
+
+      - name: Build standalone binary with PyInstaller
+        run: uv run pyinstaller packaging/resume-forge.spec --clean --noconfirm
+
+      - name: Rename binary for platform release
+        shell: bash
+        run: mv "dist/${{ matrix.built_name }}" "dist/${{ matrix.artifact_name }}"
+
+      - name: Smoke-test compiled binary offline (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$PWD/dist/${{ matrix.artifact_name }}"
+          chmod +x "$BIN"
+          TMPDIR_TEST="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR_TEST"' EXIT
+          cd "$TMPDIR_TEST"
+          "$BIN" --help
+          "$BIN" init
+          "$BIN" render \
+            --input data/master_profile.json \
+            --template templates/ats_classic.docx \
+            --output output/smoke_classic.docx
+          test -s output/smoke_classic.docx
+
+      - name: Smoke-test compiled binary offline (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $bin = Join-Path $PWD "dist\${{ matrix.artifact_name }}"
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rf-smoke-" + [System.Guid]::NewGuid())
+          New-Item -ItemType Directory -Path $tmpDir | Out-Null
+          try {
+            Push-Location $tmpDir
+            & $bin --help
+            if ($LASTEXITCODE -ne 0) { throw "--help failed" }
+            & $bin init
+            if ($LASTEXITCODE -ne 0) { throw "init failed" }
+            & $bin render --input data/master_profile.json --template templates/ats_classic.docx --output output/smoke_classic.docx
+            if ($LASTEXITCODE -ne 0) { throw "render failed" }
+            if (-not (Test-Path "output/smoke_classic.docx")) { throw "smoke output missing" }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload verified binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-assets/resume-forge-linux
+            release-assets/resume-forge-macos
+            release-assets/resume-forge-windows.exe

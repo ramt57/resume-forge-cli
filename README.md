@@ -9,18 +9,65 @@ Local-first CLI for validating a master career profile and forging deterministic
 - **Strict anti-hallucination grounding**: Tailoring may only select, reorder, or tighten facts present in your `master_profile.json`—never invent roles, companies, dates, degrees, links, or metrics. Every tailored artifact can be verified against your source profile.
 - **Zero external OS binaries**: Pure-Python `.docx` (`python-docx` / `docxtpl`) and `.pdf` (`reportlab` / `pypdf`) generation—no LibreOffice, LaTeX, or headless browser required.
 
-## Quickstart
+## Installation
 
-Requires Python **3.11+** and [`uv`](https://docs.astral.sh/uv/).
+Choose the option that fits your setup:
+
+### 1. Portable Binary *(Recommended for most users — no Python or `uv` needed)*
+
+Download the standalone executable for your OS from [GitHub Releases](https://github.com/ramt57/resume-forge-cli/releases):
+
+- **Linux**: `resume-forge-linux`
+- **macOS**: `resume-forge-macos`
+- **Windows**: `resume-forge-windows.exe`
+
+On **macOS / Linux**, make it executable and run it in any working folder:
 
 ```bash
-# 1. Install dependencies (including dev tools for linting and tests)
-uv sync --dev
+chmod +x resume-forge-macos   # or resume-forge-linux
+./resume-forge-macos init
+```
 
-# 2. Scaffold local workspace directories and starter config safely
+On **Windows** (PowerShell):
+
+```powershell
+.\resume-forge-windows.exe init
+```
+
+> Move the binary into a directory on your `PATH` (or rename it to `resume-forge` / `resume-forge.exe`) to invoke it from any folder.
+
+### 2. One-Line Install for Developers *(no repo clone)*
+
+Requires Python **3.11+** and [`uv`](https://docs.astral.sh/uv/):
+
+```bash
+uv tool install git+https://github.com/ramt57/resume-forge-cli.git
+resume-forge init
+```
+
+Or run ephemerally without installing globally:
+
+```bash
+uvx --from git+https://github.com/ramt57/resume-forge-cli.git resume-forge init
+```
+
+### 3. From Source *(contributors)*
+
+Requires Python **3.11+** and [`uv`](https://docs.astral.sh/uv/):
+
+```bash
+git clone https://github.com/ramt57/resume-forge-cli.git
+cd resume-forge-cli
+uv sync --dev
+```
+
+## Quickstart
+
+```bash
+# 1. Scaffold local workspace directories and starter config safely
 uv run resume-forge init
 
-# 3. Render the bundled example profile with zero LLM or API key setup
+# 2. Render the bundled example profile with zero LLM or API key setup
 uv run resume-forge render \
   --input data/master_profile.example.json \
   --template templates/ats_modern.docx \

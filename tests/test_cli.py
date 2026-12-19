@@ -848,7 +848,10 @@ def test_cli_init_handles_missing_sources_and_oserror(tmp_path: Path, monkeypatc
         def is_file(self) -> bool:
             return False
 
-    monkeypatch.setattr("resume_forge.cli.resources.files", lambda pkg: _EmptyFiles())
+    monkeypatch.setattr(
+        "resume_forge.resources.importlib_resources.files", lambda pkg: _EmptyFiles()
+    )
+    monkeypatch.setattr("resume_forge.resources._REPO_ROOT", tmp_path)
     res_missing = runner.invoke(app, ["init"])
     assert res_missing.exit_code == 1
     assert "Starter file not found" in res_missing.output

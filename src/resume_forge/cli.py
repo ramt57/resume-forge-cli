@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from importlib import resources
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -35,6 +34,7 @@ from resume_forge.pdf import (
     render_resume_pdf,
 )
 from resume_forge.renderer import RenderError, load_resume_input, render_resume
+from resume_forge.resources import read_starter_bytes, resolve_template_path
 from resume_forge.schema import MasterProfile, TailoredResume
 from resume_forge.tailor import TailoringError, load_job_description, tailor_resume
 from resume_forge.template_importer import (
@@ -277,14 +277,10 @@ def main() -> None:
 
 
 def _read_starter_bytes(local_src: Path, bundled_name: str) -> tuple[bytes, str]:
-    if local_src.is_file():
-        return local_src.read_bytes(), "local"
-    bundled = resources.files("resume_forge.starter").joinpath(bundled_name)
-    if bundled.is_file():
-        return bundled.read_bytes(), "bundled"
-    raise InitError(
-        f"Starter file not found locally ({local_src}) or in bundled package ({bundled_name})."
-    )
+    try:
+        return read_starter_bytes(local_src, bundled_name)
+    except FileNotFoundError as exc:
+        raise InitError(str(exc)) from exc
 
 
 def initialize_workspace(*, force: bool = False) -> InitResult:
@@ -563,7 +559,8 @@ def render(
     """Render a MasterProfile or TailoredResume JSON deterministically into a .docx resume."""
     try:
         resume, source_kind = load_resume_input(input_path)
-        rendered_path = render_resume(resume, template_path, output_path)
+        resolved_template = resolve_template_path(template_path)
+        rendered_path = render_resume(resume, resolved_template, output_path)
     except RenderError as exc:
         console.print(f"[bold red]Render failed:[/bold red] {exc}")
         if not input_path.exists() and input_path == DEFAULT_PROFILE_PATH:
@@ -671,6 +668,7 @@ def tailor(
 
     profile = _require_valid_profile(input_path)
     resolved_output = output_path or (DEFAULT_OUTPUT_DIR / f"{jd_path.stem}_Resume.docx")
+    resolved_template = resolve_template_path(template_path)
 
     try:
         llm_provider = create_provider(provider_name=provider_name, model=model)
@@ -678,7 +676,7 @@ def tailor(
             profile=profile,
             jd_path=jd_path,
             llm_provider=llm_provider,
-            template_path=template_path,
+            template_path=resolved_template,
             output_path=resolved_output,
             save_json=save_json,
             pdf=pdf,
@@ -836,6 +834,7 @@ def batch(
         raise typer.Exit(code=1)
     profile = validation.profile
 
+    template_path = resolve_template_path(template_path)
     if not template_path.exists() or not template_path.is_file():
         console.print(
             f"[bold red]Batch failed:[/bold red] Template file not found: {template_path}"

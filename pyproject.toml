@@ -26,12 +26,18 @@ dev = [
     "pyyaml>=6.0",
     "ruff>=0.6.0",
 ]
+packaging = [
+    "pyinstaller>=6.10.0",
+]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",
     "pyyaml>=6.0",
     "ruff>=0.6.0",
+]
+packaging = [
+    "pyinstaller>=6.10.0",
 ]
 
 [project.scripts]
