@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -53,6 +54,7 @@ from resume_forge.verifier import (
     format_keyword_detail,
     format_pdf_detail,
     format_template_detail,
+    load_keywords_file,
     report_path_for,
     verify_artifacts,
     write_markdown_report,
@@ -137,7 +139,7 @@ console = Console()
 def _print_validation_warnings(result: ValidationResult) -> None:
     if result.unknown_key_warnings:
         lines = [
-            f"[yellow]•[/yellow] [bold]{warning.path}[/bold]: unexpected key (ignored)"
+            f"[yellow]-[/yellow] [bold]{warning.path}[/bold]: unexpected key (ignored)"
             for warning in result.unknown_key_warnings
         ]
         console.print(
@@ -150,7 +152,7 @@ def _print_validation_warnings(result: ValidationResult) -> None:
 
     if result.placeholder_warnings:
         lines = [
-            f"[yellow]•[/yellow] [bold]{warning.path}[/bold]: "
+            f"[yellow]-[/yellow] [bold]{warning.path}[/bold]: "
             f"unfilled placeholder [cyan]{warning.match}[/cyan]"
             for warning in result.placeholder_warnings
         ]
@@ -168,7 +170,7 @@ def _require_valid_profile(path: Path) -> MasterProfile:
     if not result.is_valid or result.profile is None:
         console.print(f"[bold red]Validation failed[/bold red] for [cyan]{path}[/cyan]:")
         for err in result.errors:
-            console.print(f"  [red]•[/red] {err}")
+            console.print(f"  [red]-[/red] {err}")
         if not path.exists() and path == DEFAULT_PROFILE_PATH:
             console.print(
                 f"[dim]Tip: Copy {EXAMPLE_PROFILE_PATH} to {DEFAULT_PROFILE_PATH} "
@@ -216,7 +218,7 @@ def _print_verification_summary(report: VerificationReport) -> None:
         console.print("[bold red]Grounding issues:[/bold red]")
         for issue in report.grounding_issues:
             console.print(
-                f"  [red]•[/red] [bold]{issue.field_path}[/bold]: "
+                f"  [red]-[/red] [bold]{issue.field_path}[/bold]: "
                 f"got [cyan]{issue.actual}[/cyan] (expected {issue.expected})"
             )
 
@@ -224,7 +226,7 @@ def _print_verification_summary(report: VerificationReport) -> None:
         console.print("[bold red]Unrendered template markers:[/bold red]")
         for issue in report.template_issues:
             console.print(
-                f"  [red]•[/red] [bold]{issue.location}[/bold] ({issue.part}): "
+                f"  [red]-[/red] [bold]{issue.location}[/bold] ({issue.part}): "
                 f"[cyan]{issue.marker}[/cyan]"
             )
 
@@ -360,6 +362,7 @@ def _execute_tailor_pipeline(
     report: bool,
     strict: bool,
     pdf_style: PDFStyle = "classic",
+    extra_keywords: Sequence[str] | None = None,
 ) -> TailorPipelineResult:
     """Run tailor -> render -> optional json/pdf -> verify -> optional report without printing."""
     jd_text = load_job_description(jd_path)
@@ -388,6 +391,7 @@ def _execute_tailor_pipeline(
         pdf_path=pdf_path,
         pdf_page_count=pdf_page_count,
         strict=strict,
+        extra_keywords=extra_keywords,
     )
 
     saved_report: Path | None = None
@@ -522,7 +526,7 @@ def validate(
     profile = _require_valid_profile(path)
     console.print(
         f"[bold green]Valid MasterProfile[/bold green] for "
-        f"[bold]{profile.meta.owner}[/bold] ([cyan]{path}[/cyan]) — "
+        f"[bold]{profile.meta.owner}[/bold] ([cyan]{path}[/cyan]) - "
         f"{len(profile.experience_pool)} experience, "
         f"{len(profile.projects_pool)} projects, "
         f"{len(profile.education)} education entries."
@@ -573,7 +577,7 @@ def render(
     source_label = "MasterProfile" if source_kind == "master_profile" else "TailoredResume"
     console.print(
         f"[bold green]Rendered {source_label}[/bold green] for "
-        f"[bold]{resume.basics.name}[/bold] → [cyan]{rendered_path}[/cyan]"
+        f"[bold]{resume.basics.name}[/bold] -> [cyan]{rendered_path}[/cyan]"
     )
 
 
@@ -658,11 +662,22 @@ def tailor(
             help="Exit non-zero if the generated PDF exceeds 1 page.",
         ),
     ] = False,
+    keywords_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--keywords",
+            help="Optional plain-text file of extra JD keywords (one term per line).",
+        ),
+    ] = None,
 ) -> None:
     """Tailor a MasterProfile to a Job Description via a pluggable LLM and render a .docx."""
     try:
         resolved_style = normalize_pdf_style(style)
+        extra_keywords = load_keywords_file(keywords_path) if keywords_path is not None else None
     except PDFExportError as exc:
+        console.print(f"[bold red]Tailor failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except VerificationError as exc:
         console.print(f"[bold red]Tailor failed:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
@@ -683,6 +698,7 @@ def tailor(
             report=report,
             strict=strict,
             pdf_style=resolved_style,
+            extra_keywords=extra_keywords,
         )
     except (TailoringError, LLMProviderError, RenderError) as exc:
         console.print(f"[bold red]Tailor failed:[/bold red] {exc}")
@@ -707,7 +723,7 @@ def tailor(
         f"[bold green]Tailored resume[/bold green] for "
         f"[bold]{pipeline_result.tailored.basics.name}[/bold] using "
         f"[cyan]{pipeline_result.model_name}[/cyan] "
-        f"→ [cyan]{pipeline_result.rendered_path}[/cyan]{extra}"
+        f"-> [cyan]{pipeline_result.rendered_path}[/cyan]{extra}"
     )
     _print_verification_summary(pipeline_result.verification)
 
@@ -803,11 +819,19 @@ def batch(
             help="Bypass .cache.json hits and regenerate all discovered JDs.",
         ),
     ] = False,
+    keywords_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--keywords",
+            help="Optional plain-text file of extra JD keywords (one term per line).",
+        ),
+    ] = None,
 ) -> None:
     """Process all .txt/.md job descriptions in a directory with caching and fault isolation."""
     try:
         resolved_style = normalize_pdf_style(style)
-    except PDFExportError as exc:
+        extra_keywords = load_keywords_file(keywords_path) if keywords_path is not None else None
+    except (PDFExportError, VerificationError) as exc:
         console.print(f"[bold red]Batch failed:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
@@ -830,7 +854,7 @@ def batch(
     if not validation.is_valid or validation.profile is None:
         console.print(f"[bold red]Validation failed[/bold red] for [cyan]{input_path}[/cyan]:")
         for err in validation.errors:
-            console.print(f"  [red]•[/red] {err}")
+            console.print(f"  [red]-[/red] {err}")
         raise typer.Exit(code=1)
     profile = validation.profile
 
@@ -970,6 +994,7 @@ def batch(
                     report=report,
                     strict=strict,
                     pdf_style=resolved_style,
+                    extra_keywords=extra_keywords,
                 )
             except (
                 TailoringError,
@@ -1100,6 +1125,13 @@ def verify(
             help="Exit non-zero if the verified PDF exceeds 1 page.",
         ),
     ] = False,
+    keywords_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--keywords",
+            help="Optional plain-text file of extra JD keywords (one term per line).",
+        ),
+    ] = None,
 ) -> None:
     """Verify grounding, template-tag integrity, PDF pages, and JD coverage without an LLM."""
     if not resume_path.exists():
@@ -1125,6 +1157,7 @@ def verify(
     docx_to_check: Path | None = None
 
     try:
+        extra_keywords = load_keywords_file(keywords_path) if keywords_path is not None else None
         if ext == ".json":
             tailored = _load_tailored_json(resume_path)
             profile = _require_valid_profile(profile_path)
@@ -1151,6 +1184,7 @@ def verify(
             pdf_path=pdf_path,
             pdf_page_count=pdf_page_count,
             strict=strict,
+            extra_keywords=extra_keywords,
         )
     except (VerificationError, TailoringError, PDFExportError) as exc:
         console.print(f"[bold red]Verify failed:[/bold red] {exc}")
@@ -1241,7 +1275,7 @@ def _print_import_summary(result: TemplateImportResult, *, force: bool = False) 
         console.print(f"[dim]Test it with:[/dim] [bold]{result.test_command}[/bold]")
         if result.output_path.parts and result.output_path.parts[0] == "templates":
             console.print(
-                "[dim]Note: `templates/*.docx` is tracked in Git—inspect imported templates "
+                "[dim]Note: `templates/*.docx` is tracked in Git - inspect imported templates "
                 "or write to `output/` before committing if your sample had personal content.[/dim]"
             )
 

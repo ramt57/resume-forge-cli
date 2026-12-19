@@ -162,7 +162,7 @@ def test_ats_classic_renders_example_profile_cleanly(tmp_path: Path) -> None:
     assert "Languages: Python, Go, SQL, Bash" in full_text
     assert "Frameworks & Libraries: FastAPI, Pydantic, Typer, pytest" in full_text
     assert "Cloud & Infrastructure: Kubernetes, Terraform, Docker, PostgreSQL, Redis" in full_text
-    assert "Observability & CI: Prometheus, Grafana, OpenTelemetry, GitHub Actions" in full_text
+    assert "Observability & Ci: Prometheus, Grafana, OpenTelemetry, GitHub Actions" in full_text
     assert (
         "Senior Software Engineer — Acme Cloud Systems | Austin, TX (Remote)\t2022-03 - Present"
         in full_text

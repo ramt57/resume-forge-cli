@@ -207,16 +207,28 @@ def _extract_body_xml_and_text(docx_path: Path) -> tuple[str, str]:
     return text, canonical_xml
 
 
-def test_format_skill_category_preserves_acronyms_and_human_labels() -> None:
-    assert format_skill_category("android_core_and_ui") == "Android Core & UI"
-    assert format_skill_category("ai_llm_and_pipelines") == "AI, LLM & Pipelines"
-    assert format_skill_category("android_testing_and_qa") == "Android Testing & QA"
-    assert format_skill_category("ci_cd_and_aws_sdk") == "CI/CD & AWS SDK"
-    assert format_skill_category("kmp_and_aaos_api") == "KMP & AAOS API"
+def test_format_skill_category_is_domain_agnostic_and_preserves_precased_labels() -> None:
+    # Universal snake_case -> Title Case (and -> &)
     assert format_skill_category("frameworks_and_libraries") == "Frameworks & Libraries"
-    assert format_skill_category("observability_and_ci") == "Observability & CI"
+    assert format_skill_category("patient_care_and_triage") == "Patient Care & Triage"
+    assert format_skill_category("electrical_systems") == "Electrical Systems"
+    assert format_skill_category("sql_and_apis") == "Sql & Apis"
+    assert format_skill_category("core__competencies_") == "Core Competencies"
+    assert format_skill_category("and_safety") == "Safety"
     assert format_skill_category("languages") == "Languages"
+    assert format_skill_category("ci/cd") == "Ci/Cd"
+    assert format_skill_category("ci_cd_and_devops") == "Ci Cd & Devops"
+    assert format_skill_category("") == ""
+    assert format_skill_category("   ") == ""
+
+    # Pre-cased labels pass through verbatim
     assert format_skill_category("Core Languages") == "Core Languages"
+    assert format_skill_category("HVAC") == "HVAC"
+    assert format_skill_category("iOS") == "iOS"
+    assert format_skill_category("OSHA Compliance") == "OSHA Compliance"
+    assert format_skill_category("CI/CD") == "CI/CD"
+    assert format_skill_category("AC/DC") == "AC/DC"
+    assert format_skill_category("SQL & APIs") == "SQL & APIs"
 
 
 def test_master_profile_to_tailored_deterministic_selection() -> None:

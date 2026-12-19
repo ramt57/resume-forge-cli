@@ -37,108 +37,8 @@ _WORD_XML_PART_PATTERN = re.compile(
 _UNRENDERED_MARKER_PATTERN = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{\{|\}\}|\{%|%\}")
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-_SKILL_ACRONYMS = frozenset(
-    {
-        "aaos",
-        "ai",
-        "api",
-        "apis",
-        "aws",
-        "bdd",
-        "ble",
-        "cd",
-        "ci",
-        "cli",
-        "css",
-        "db",
-        "gcp",
-        "grpc",
-        "html",
-        "http",
-        "https",
-        "ide",
-        "ipc",
-        "jni",
-        "json",
-        "jvm",
-        "kmp",
-        "llm",
-        "llms",
-        "mcp",
-        "ml",
-        "ndk",
-        "nlp",
-        "orm",
-        "ota",
-        "qa",
-        "rest",
-        "sdk",
-        "sdks",
-        "sql",
-        "sse",
-        "tdd",
-        "ui",
-        "ux",
-        "xml",
-    }
-)
-_SPECIAL_SKILL_TOKENS = {
-    "devops": "DevOps",
-    "fastapi": "FastAPI",
-    "github": "GitHub",
-    "graphql": "GraphQL",
-    "ios": "iOS",
-    "javascript": "JavaScript",
-    "macos": "macOS",
-    "postgresql": "PostgreSQL",
-    "sqlite": "SQLite",
-    "typescript": "TypeScript",
-}
-
-
-def _format_skill_token(token: str) -> str:
-    """Format a single lowercase snake_case token into its display form."""
-    lower = token.lower()
-    if lower in _SPECIAL_SKILL_TOKENS:
-        return _SPECIAL_SKILL_TOKENS[lower]
-    if lower in _SKILL_ACRONYMS:
-        if lower.endswith("s") and lower[:-1] in _SKILL_ACRONYMS:
-            return lower[:-1].upper() + "s"
-        return lower.upper()
-    return lower.capitalize()
-
-
-def _format_skill_segment(tokens: list[str], *, comma_join_acronyms: bool = False) -> str:
-    """Format a sequence of tokens, collapsing `ci`+`cd` and handling acronym lists."""
-    merged: list[str] = []
-    idx = 0
-    while idx < len(tokens):
-        if (
-            idx + 1 < len(tokens)
-            and tokens[idx].lower() == "ci"
-            and tokens[idx + 1].lower() == "cd"
-        ):
-            merged.append("CI/CD")
-            idx += 2
-            continue
-        merged.append(_format_skill_token(tokens[idx]))
-        idx += 1
-
-    if (
-        comma_join_acronyms
-        and len(merged) >= 2
-        and all(
-            tok.lower() in _SKILL_ACRONYMS or tok == "CI/CD"
-            for tok in tokens
-            if tok.lower() not in {"ci", "cd"}
-        )
-    ):
-        return ", ".join(merged)
-    return " ".join(merged)
-
-
 def format_skill_category(key: str) -> str:
-    """Convert a snake_case skill category key into a human-readable display label."""
+    """Convert a snake_case skill category key into Title Case, passing pre-cased keys verbatim."""
     stripped = key.strip()
     if not stripped:
         return stripped
@@ -151,24 +51,24 @@ def format_skill_category(key: str) -> str:
     if not raw_tokens:
         return stripped
 
-    and_indices = [i for i, tok in enumerate(raw_tokens) if tok.lower() == "and"]
-    if not and_indices:
-        return _format_skill_segment(raw_tokens)
+    formatted: list[str] = []
+    for token in raw_tokens:
+        if token.lower() == "and":
+            formatted.append("&")
+        elif "/" in token:
+            formatted.append("/".join(part.capitalize() for part in token.split("/")))
+        else:
+            formatted.append(token.lower().capitalize())
 
-    parts: list[str] = []
-    start = 0
-    for pos_idx, and_idx in enumerate(and_indices):
-        segment = raw_tokens[start:and_idx]
-        if segment:
-            parts.append(
-                _format_skill_segment(segment, comma_join_acronyms=(pos_idx == 0))
-            )
-        start = and_idx + 1
-    tail = raw_tokens[start:]
-    if tail:
-        parts.append(_format_skill_segment(tail))
+    cleaned: list[str] = []
+    for item in formatted:
+        if item == "&" and (not cleaned or cleaned[-1] == "&"):
+            continue
+        cleaned.append(item)
+    if cleaned and cleaned[-1] == "&":
+        cleaned.pop()
 
-    return " & ".join(parts)
+    return " ".join(cleaned) if cleaned else stripped
 
 
 class RenderError(Exception):

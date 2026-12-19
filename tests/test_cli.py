@@ -345,7 +345,7 @@ def test_cli_tailor_default_output_and_save_json_with_ats_template(
     doc = Document(str(expected_docx))
     full_text = "\n".join(p.text for p in doc.paragraphs)
     assert "Alex Rivera" in full_text
-    assert "AI, LLM & Pipelines" in full_text
+    assert "Ai Llm & Pipelines" in full_text
     assert "Senior Engineer" in full_text
     assert "2022 - Present" in full_text
 
@@ -531,7 +531,7 @@ def test_cli_tailor_writes_report_and_pdf_and_supports_no_report(
     assert "Quality Gate Summary" in result.output
     report_text = report_file.read_text(encoding="utf-8")
     assert "Python" in report_text
-    assert "Docker" in report_text
+    assert "Docker" not in report_text  # Not in profile or --keywords; no hardcoded tech dict
 
     # --no-report suppresses report creation while keeping summary table
     out_no_rep = tmp_path / "out_norep" / "resume.docx"
@@ -1820,3 +1820,189 @@ def test_import_template_cli_provider_mock_fallback_and_flag_errors(
     assert "LLM fallback" in fb.output
     assert "Local server offline" in fb.output
     assert fb_out.is_file()
+
+
+def test_cli_keywords_flag_on_verify_tailor_and_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profile_data = _valid_payload()
+    profile_data["meta"]["primary_domain"] = "Healthcare"
+    profile_data["meta"]["primary_focus"] = "Patient Care"
+    profile_data["basics"]["name"] = "Casey Morgan"
+    profile_data["basics"]["location"] = "Phoenix, AZ"
+    profile_data["basics"]["email"] = "casey.morgan@example.com"
+    profile_data["summary_pool"] = {
+        "general": "Registered nurse experienced in triage and patient assessment."
+    }
+    profile_data["skills_pool"] = {
+        "patient_care_and_triage": ["Patient Assessment", "IV Therapy"],
+        "OSHA Compliance": ["Infection Control"],
+    }
+    profile_data["experience_pool"] = [
+        {
+            "id": "exp-rn-1",
+            "role": "Registered Nurse",
+            "company": "Valley Medical Center",
+            "location": "Phoenix, AZ",
+            "dates": "2021 - Present",
+            "bullets": [
+                {
+                    "id": "b1",
+                    "text": "Provided patient assessment and CPR response in urgent care.",
+                    "tags": ["nursing"],
+                    "priority": 1,
+                }
+            ],
+        }
+    ]
+    profile_data["projects_pool"] = []
+    profile_data["education"] = [
+        {
+            "degree": "BSN Nursing",
+            "institution": "Arizona State University",
+            "location": "Tempe, AZ",
+            "dates": "2017 - 2021",
+            "include_by_default": True,
+        }
+    ]
+    profile_data["certifications"] = ["BLS"]
+    profile_path = tmp_path / "nurse_profile.json"
+    profile_path.write_text(json.dumps(profile_data), encoding="utf-8")
+
+    tailored_data = {
+        "basics": dict(profile_data["basics"]),
+        "summary": "Registered nurse experienced in triage and patient assessment.",
+        "summary_angle": "general",
+        "target_role": "Registered Nurse",
+        "skills": {
+            "Patient Care & Triage": ["Patient Assessment", "IV Therapy"],
+            "OSHA Compliance": ["Infection Control"],
+        },
+        "experience": [
+            {
+                "id": "exp-rn-1",
+                "role": "Registered Nurse",
+                "company": "Valley Medical Center",
+                "location": "Phoenix, AZ",
+                "dates": "2021 - Present",
+                "bullets": ["Provided patient assessment and CPR response in urgent care."],
+            }
+        ],
+        "projects": [],
+        "education": [
+            {
+                "degree": "BSN Nursing",
+                "institution": "Arizona State University",
+                "location": "Tempe, AZ",
+                "dates": "2017 - 2021",
+                "include_by_default": True,
+            }
+        ],
+        "certifications": ["BLS"],
+    }
+    resume_json = tmp_path / "nurse_resume.json"
+    resume_json.write_text(json.dumps(tailored_data), encoding="utf-8")
+
+    jd_dir = tmp_path / "jds"
+    jd_dir.mkdir()
+    jd_file = jd_dir / "rn_role.txt"
+    jd_file.write_text(
+        "Seeking Registered Nurse with CPR, OSHA, HVAC-safe clinical room checks, "
+        "Patient Assessment, and Wound Care experience.",
+        encoding="utf-8",
+    )
+
+    kw_file = tmp_path / "nursing_keywords.txt"
+    kw_file.write_text("# Nursing custom terms\nWound Care\n", encoding="utf-8")
+    missing_kw = tmp_path / "missing_keywords.txt"
+
+    # verify with valid --keywords detects custom term in Markdown report
+    res_verify = runner.invoke(
+        app,
+        [
+            "verify",
+            str(resume_json),
+            "--profile",
+            str(profile_path),
+            "--jd",
+            str(jd_file),
+            "--keywords",
+            str(kw_file),
+            "--report",
+        ],
+    )
+    assert res_verify.exit_code == 0, res_verify.output
+    report_text = (tmp_path / "nurse_resume_report.md").read_text(encoding="utf-8")
+    assert "Wound Care" in report_text
+    assert "CPR" in report_text
+    assert "OSHA" in report_text
+    assert "HVAC" in report_text
+
+    # Missing --keywords fails cleanly on verify, tailor, and batch before calling LLM
+    def _fail_provider(provider_name: str | None = None, model: str | None = None) -> object:
+        raise AssertionError("create_provider must not be called when --keywords is missing")
+
+    monkeypatch.setattr("resume_forge.cli.create_provider", _fail_provider)
+
+    bad_verify = runner.invoke(
+        app,
+        ["verify", str(resume_json), "--profile", str(profile_path), "--keywords", str(missing_kw)],
+    )
+    assert bad_verify.exit_code == 1
+    assert "Keywords file not found" in bad_verify.output
+
+    bad_tailor = runner.invoke(
+        app,
+        ["tailor", str(jd_file), "-i", str(profile_path), "--keywords", str(missing_kw)],
+    )
+    assert bad_tailor.exit_code == 1
+    assert "Keywords file not found" in bad_tailor.output
+
+    bad_batch = runner.invoke(
+        app,
+        ["batch", str(jd_dir), "-i", str(profile_path), "--keywords", str(missing_kw)],
+    )
+    assert bad_batch.exit_code == 1
+    assert "Keywords file not found" in bad_batch.output
+
+    tailored_model = TailoredResume.model_validate(tailored_data)
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: _FakeCLIProvider([tailored_model]),
+    )
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    tailor_docx = out_dir / "rn_single.docx"
+    ok_tailor = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile_path),
+            "-o",
+            str(tailor_docx),
+            "--keywords",
+            str(kw_file),
+        ],
+    )
+    assert ok_tailor.exit_code == 0, ok_tailor.output
+    assert "Wound Care" in (out_dir / "rn_single_report.md").read_text(encoding="utf-8")
+
+    batch_out = tmp_path / "batch_out"
+    ok_batch = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile_path),
+            "-o",
+            str(batch_out),
+            "--keywords",
+            str(kw_file),
+        ],
+    )
+    assert ok_batch.exit_code == 0, ok_batch.output
+    assert "Wound Care" in (batch_out / "rn_role_Resume_report.md").read_text(encoding="utf-8")

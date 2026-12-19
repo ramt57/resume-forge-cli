@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -26,195 +27,7 @@ _PART_LOCATION_PREFIXES: tuple[tuple[str, str], ...] = (
     ("word/endnotes", "endnotes"),
 )
 
-# Curated offline dictionary of common software, mobile, backend, cloud, and AI/ML keywords.
-_CURATED_TECH_KEYWORDS: tuple[str, ...] = (
-    # Languages
-    "Python",
-    "Kotlin",
-    "Java",
-    "Go",
-    "Golang",
-    "Rust",
-    "TypeScript",
-    "JavaScript",
-    "Swift",
-    "Objective-C",
-    "Dart",
-    "Ruby",
-    "PHP",
-    "Scala",
-    "C++",
-    "C#",
-    "F#",
-    "SQL",
-    "PL/SQL",
-    "Bash",
-    "Shell",
-    "HTML",
-    "CSS",
-    "GraphQL",
-    "Protobuf",
-    "YAML",
-    "JSON",
-    "XML",
-    # Mobile & Client
-    "Android",
-    "Android Automotive",
-    "AAOS",
-    "AOSP",
-    "Jetpack Compose",
-    "Compose Multiplatform",
-    "KMP",
-    "Kotlin Multiplatform",
-    "Coroutines",
-    "Kotlin Flow",
-    "StateFlow",
-    "SharedFlow",
-    "Hilt",
-    "Dagger",
-    "Koin",
-    "Room",
-    "Retrofit",
-    "OkHttp",
-    "WorkManager",
-    "ViewModel",
-    "Navigation Compose",
-    "iOS",
-    "SwiftUI",
-    "UIKit",
-    "Flutter",
-    "React Native",
-    "BLE",
-    "NFC",
-    "JNI",
-    "NDK",
-    "IPC",
-    "Binder",
-    "HAL",
-    "OTA",
-    "Espresso",
-    "JUnit",
-    "Mockito",
-    "MockK",
-    "Robolectric",
-    "Gradle",
-    "Android Studio",
-    # Backend & Web
-    "Node.js",
-    "Next.js",
-    "React",
-    "Vue.js",
-    "Angular",
-    "Express.js",
-    "FastAPI",
-    "Django",
-    "Flask",
-    "Spring Boot",
-    "Spring",
-    ".NET",
-    "ASP.NET",
-    "REST",
-    "REST API",
-    "REST APIs",
-    "gRPC",
-    "WebSockets",
-    "SSE",
-    "OAuth",
-    "OAuth2",
-    "JWT",
-    "OIDC",
-    "SAML",
-    "SSO",
-    "RBAC",
-    "Microservices",
-    "Distributed Systems",
-    "Event-Driven Architecture",
-    "System Design",
-    # Data & Storage
-    "PostgreSQL",
-    "MySQL",
-    "SQLite",
-    "MongoDB",
-    "Redis",
-    "Elasticsearch",
-    "DynamoDB",
-    "Cassandra",
-    "Kafka",
-    "RabbitMQ",
-    "BigQuery",
-    "Snowflake",
-    "Airflow",
-    "Spark",
-    "Pandas",
-    "NumPy",
-    "ORM",
-    # Cloud & DevOps
-    "AWS",
-    "GCP",
-    "Azure",
-    "Docker",
-    "Kubernetes",
-    "Helm",
-    "Terraform",
-    "Ansible",
-    "Jenkins",
-    "GitHub Actions",
-    "GitLab CI",
-    "CircleCI",
-    "CI/CD",
-    "Linux",
-    "Git",
-    "Prometheus",
-    "Grafana",
-    "OpenTelemetry",
-    "Datadog",
-    "Sentry",
-    "Firebase",
-    "Crashlytics",
-    # AI / LLM / ML
-    "Machine Learning",
-    "Deep Learning",
-    "NLP",
-    "LLM",
-    "LLMs",
-    "RAG",
-    "Prompt Engineering",
-    "PyTorch",
-    "TensorFlow",
-    "scikit-learn",
-    "LangChain",
-    "OpenAI",
-    "Gemini",
-    "Ollama",
-    "MCP",
-    "Pydantic",
-    "Vector Database",
-    # Architecture & Practices
-    "Clean Architecture",
-    "MVVM",
-    "MVI",
-    "MVC",
-    "MVP",
-    "SOLID",
-    "TDD",
-    "BDD",
-    "Unit Testing",
-    "Integration Testing",
-    "E2E Testing",
-    "Performance Optimization",
-    "Observability",
-    "Agile",
-    "Scrum",
-    "CLI",
-    "SDK",
-    "SDKs",
-    "API",
-    "APIs",
-    "UI",
-    "UX",
-)
-
-# Short English words in the curated dict that must match case-sensitively to avoid prose noise.
+# Short English words that must match case-sensitively to avoid prose noise.
 _CASE_SENSITIVE_TERMS = frozenset({"go", "spring", "flow", "room"})
 
 # Non-technical uppercase acronyms/tokens frequently found in job descriptions.
@@ -628,11 +441,38 @@ def _term_present(term: str, text: str) -> bool:
     return _compile_term_pattern(term).search(text) is not None
 
 
-def _build_candidate_dictionary(profile: MasterProfile | None) -> dict[str, str]:
-    """Merge curated keywords and profile skill/project terms keyed by lowercase name."""
+def load_keywords_file(path: Path) -> list[str]:
+    """Load optional plain-text JD keywords (one term per line, '#' comments ignored)."""
+    if not path.exists():
+        raise VerificationError(f"Keywords file not found: {path}")
+    if path.is_dir():
+        raise VerificationError(f"Keywords path is a directory, expected a text file: {path}")
+
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise VerificationError(f"Could not read keywords file {path}: {exc}") from exc
+
+    seen: set[str] = set()
+    terms: list[str] = []
+    for line in content.splitlines():
+        cleaned = line.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        lowered = cleaned.lower()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        terms.append(cleaned)
+    return terms
+
+
+def _build_candidate_dictionary(
+    profile: MasterProfile | None,
+    extra_keywords: Sequence[str] | None = None,
+) -> dict[str, str]:
+    """Merge profile skill/project terms and optional user keywords keyed by lowercase name."""
     catalog: dict[str, str] = {}
-    for term in _CURATED_TECH_KEYWORDS:
-        catalog.setdefault(term.lower(), term)
     if profile is not None:
         for items in profile.skills_pool.values():
             for item in items:
@@ -644,6 +484,11 @@ def _build_candidate_dictionary(profile: MasterProfile | None) -> dict[str, str]
                 cleaned = item.strip()
                 if len(cleaned) >= 2:
                     catalog.setdefault(cleaned.lower(), cleaned)
+    if extra_keywords:
+        for item in extra_keywords:
+            cleaned = item.strip()
+            if len(cleaned) >= 2:
+                catalog.setdefault(cleaned.lower(), cleaned)
     return catalog
 
 
@@ -661,13 +506,17 @@ def _has_stopword_slash_part(token: str) -> bool:
     return any(part in _ACRONYM_STOPWORDS for part in parts)
 
 
-def extract_jd_keywords(jd_text: str, profile: MasterProfile | None = None) -> list[str]:
-    """Extract normalized skill and technology keywords from a JD using hybrid offline rules."""
+def extract_jd_keywords(
+    jd_text: str,
+    profile: MasterProfile | None = None,
+    extra_keywords: Sequence[str] | None = None,
+) -> list[str]:
+    """Extract normalized domain keywords from a JD using profile, custom list, and acronyms."""
     if not jd_text or not jd_text.strip():
         return []
 
     found: dict[str, str] = {}
-    catalog = _build_candidate_dictionary(profile)
+    catalog = _build_candidate_dictionary(profile, extra_keywords=extra_keywords)
     masked_chars = list(jd_text)
 
     # 1. Compound/special tokens first (C++, C#, .NET, ASP.NET, Node.js, CI/CD, UI/UX, etc.)
@@ -686,7 +535,7 @@ def extract_jd_keywords(jd_text: str, profile: MasterProfile | None = None) -> l
     for start, end, _ in special_spans:
         _mask_span(masked_chars, start, end)
 
-    # 2. Curated tech/skill dictionary + MasterProfile terms, longest-first with span masking.
+    # 2. Candidate dictionary (MasterProfile + optional extra_keywords), longest-first with masking.
     for key, display in sorted(catalog.items(), key=lambda item: len(item[1]), reverse=True):
         pattern = _compile_term_pattern(display)
         current_text = "".join(masked_chars)
@@ -730,9 +579,10 @@ def compute_keyword_coverage(
     tailored: TailoredResume,
     jd_text: str,
     profile: MasterProfile | None = None,
+    extra_keywords: Sequence[str] | None = None,
 ) -> KeywordCoverageResult:
     """Compare extracted JD keywords against rendered TailoredResume content."""
-    jd_keywords = extract_jd_keywords(jd_text, profile=profile)
+    jd_keywords = extract_jd_keywords(jd_text, profile=profile, extra_keywords=extra_keywords)
     if not jd_keywords:
         return KeywordCoverageResult(
             jd_keywords=[],
@@ -770,6 +620,7 @@ def verify_artifacts(
     pdf_path: Path | None = None,
     pdf_page_count: int | None = None,
     strict: bool = False,
+    extra_keywords: Sequence[str] | None = None,
 ) -> VerificationReport:
     """Run all applicable offline quality gate checks and return a VerificationReport."""
     warnings: list[str] = []
@@ -789,7 +640,9 @@ def verify_artifacts(
     keyword_status: CheckStatus = "SKIP"
     keyword_coverage: KeywordCoverageResult | None = None
     if jd_text is not None and tailored is not None:
-        keyword_coverage = compute_keyword_coverage(tailored, jd_text, profile=profile)
+        keyword_coverage = compute_keyword_coverage(
+            tailored, jd_text, profile=profile, extra_keywords=extra_keywords
+        )
         keyword_status = "PASS"
 
     pdf_status: CheckStatus = "SKIP"

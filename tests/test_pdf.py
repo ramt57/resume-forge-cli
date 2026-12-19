@@ -30,8 +30,8 @@ def _sample_resume_dict(*, bullet_count: int = 3) -> dict[str, Any]:
         "summary_angle": "backend",
         "target_role": "Senior Backend Engineer",
         "skills": {
-            "ai_llm_and_pipelines": ["Structured Outputs", "Prompt Evaluation"],
-            "ci_cd_and_devops": ["GitHub Actions", "Docker"],
+            "AI, LLM & Pipelines": ["Structured Outputs", "Prompt Evaluation"],
+            "CI/CD & DevOps": ["GitHub Actions", "Docker"],
         },
         "experience": [
             {

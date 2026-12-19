@@ -15,6 +15,7 @@ from resume_forge.verifier import (
     check_template_tags,
     compute_keyword_coverage,
     extract_jd_keywords,
+    load_keywords_file,
     render_markdown_report,
     report_path_for,
     verify_artifacts,
@@ -294,28 +295,38 @@ def test_hybrid_jd_keyword_extraction_and_boundary_safety() -> None:
 
     jd_text = (
         "We go fast and write good code! Seeking an engineer with Kotlin, Jetpack Compose, "
-        "C++, .NET, Node.js, CI/CD, Java, SQL, BLE Diagnostics, GraphQL, and ZZZQ expertise."
+        "C++, .NET, Node.js, CI/CD, Java, SQL, BLE Diagnostics, GraphQL, Kubernetes, and ZZZQ."
     )
     keywords = extract_jd_keywords(jd_text, profile=profile)
     lower_kw = {kw.lower() for kw in keywords}
 
-    # Curated + profile + special tokens + novel acronym
+    # Profile terms + special/slash tokens + uppercase acronyms
     assert "kotlin" in lower_kw
     assert "jetpack compose" in lower_kw
     assert "c++" in lower_kw
     assert ".net" in lower_kw
     assert "node.js" in lower_kw
     assert "ci/cd" in lower_kw
+    assert "sql" in lower_kw  # 3-char uppercase acronym
     assert "ble diagnostics" in lower_kw
     assert "zzzq" in lower_kw
 
-    # Ambiguous English words and substrings must not falsely appear
+    # Ambiguous English words and absent mixed-case software terms must NOT come from a hidden list
     assert "go" not in lower_kw
-    assert "java" in lower_kw  # explicitly listed in JD
+    assert "java" in lower_kw  # present in _master_profile_dict() skills_pool
+    assert "graphql" not in lower_kw
+    assert "kubernetes" not in lower_kw
 
-    # Check coverage matching against tailored resume (contains Kotlin, Jetpack Compose, CI/CD;
-    # does NOT contain Java, SQL, C++, .NET, Node.js, GraphQL, BLE Diagnostics, ZZZQ)
-    cov = compute_keyword_coverage(tailored, jd_text, profile=profile)
+    # Supplying mixed-case terms via extra_keywords restores curated matching for any domain
+    keywords_with_extra = extract_jd_keywords(
+        jd_text, profile=profile, extra_keywords=["Java", "GraphQL", "Kubernetes"]
+    )
+    lower_with_extra = {kw.lower() for kw in keywords_with_extra}
+    assert {"java", "graphql", "kubernetes"} <= lower_with_extra
+
+    cov = compute_keyword_coverage(
+        tailored, jd_text, profile=profile, extra_keywords=["Java", "GraphQL"]
+    )
     matched_lower = {kw.lower() for kw in cov.matched_keywords}
     missing_lower = {kw.lower() for kw in cov.missing_keywords}
 
@@ -359,7 +370,10 @@ def test_keyword_coverage_does_not_match_sql_inside_sqlite_or_java_inside_javasc
     missing_lower = {kw.lower() for kw in cov.missing_keywords}
 
     assert matched_lower == set()
-    assert {"java", "sql", "rest"} <= missing_lower
+    # SQL and REST are uppercase acronyms (2-6 chars); Java/Go are not in profile or extra_keywords
+    assert {"sql", "rest"} <= missing_lower
+    assert "java" not in missing_lower
+    assert "go" not in missing_lower
 
 
 def test_report_path_for_preserves_multidot_stem() -> None:
@@ -385,6 +399,7 @@ def test_write_markdown_report_summarizes_all_sections(tmp_path: Path) -> None:
         pdf_path=tmp_path / "acme.v2.pdf",
         pdf_page_count=2,
         strict=False,
+        extra_keywords=["Kubernetes"],
     )
     out = report_path_for(tmp_path / "acme.v2.docx")
     saved = write_markdown_report(report, out)
@@ -408,10 +423,141 @@ def test_extract_jd_keywords_masks_compound_tokens_and_filters_stopword_slash_pa
         "Experience with CI/CD, .NET, ASP.NET, UI/UX, REST APIs, Node.js, AND/OR "
         "cloud platforms required."
     )
-    keywords = extract_jd_keywords(jd_text)
+    keywords = extract_jd_keywords(jd_text, extra_keywords=["REST APIs"])
     lower_kw = {kw.lower() for kw in keywords}
 
     assert {"ci/cd", ".net", "asp.net", "ui/ux", "rest apis", "node.js"} <= lower_kw
     # Sub-tokens from already-matched compound/special spans and stopword slash pairs must be absent
     for unwanted in ("ci", "cd", "net", "asp", "ui", "ux", "rest", "apis", "and/or"):
         assert unwanted not in lower_kw, f"Unexpected sub-token '{unwanted}' in {keywords}"
+
+
+def test_load_keywords_file_parsing_and_errors(tmp_path: Path) -> None:
+    kw_file = tmp_path / "keywords.txt"
+    kw_file.write_text(
+        "# Safety and compliance\n"
+        "  OSHA Compliance  \n"
+        "\n"
+        "Blueprint Reading\n"
+        "osha compliance\n"
+        "  # another comment\n"
+        "CPR\n",
+        encoding="utf-8",
+    )
+    assert load_keywords_file(kw_file) == ["OSHA Compliance", "Blueprint Reading", "CPR"]
+
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("  \n# only comments\n", encoding="utf-8")
+    assert load_keywords_file(empty_file) == []
+
+    missing = tmp_path / "does_not_exist.txt"
+    with pytest.raises(VerificationError, match="Keywords file not found"):
+        load_keywords_file(missing)
+
+    with pytest.raises(VerificationError, match="directory"):
+        load_keywords_file(tmp_path)
+
+    bad_utf8 = tmp_path / "bad.txt"
+    bad_utf8.write_bytes(b"\xff\xfe\x00\x01")
+    with pytest.raises(VerificationError, match="Could not read keywords file"):
+        load_keywords_file(bad_utf8)
+
+
+def test_non_tech_electrician_keyword_matching_with_custom_keywords(tmp_path: Path) -> None:
+    profile_data = _master_profile_dict()
+    profile_data["meta"]["primary_domain"] = "Trades"
+    profile_data["meta"]["primary_focus"] = "Electrical Systems"
+    profile_data["basics"]["name"] = "Jordan Blake"
+    profile_data["basics"]["location"] = "Denver, CO"
+    profile_data["basics"]["email"] = "jordan.blake@example.com"
+    profile_data["summary_pool"] = {
+        "general": "Licensed electrician specializing in commercial wiring and HVAC controls."
+    }
+    profile_data["skills_pool"] = {
+        "electrical_systems": ["Conduit Bending", "Panel Upgrades"],
+        "HVAC": ["Thermostat Wiring", "Chiller Controls"],
+        "OSHA Compliance": ["Lockout/Tagout"],
+    }
+    profile_data["experience_pool"] = [
+        {
+            "id": "exp-elec-1",
+            "role": "Journeyman Electrician",
+            "company": "Summit Power LLC",
+            "location": "Denver, CO",
+            "dates": "2020 - Present",
+            "bullets": [
+                {
+                    "id": "b1",
+                    "text": "Completed commercial panel upgrades under OSHA guidelines.",
+                    "tags": ["electrical"],
+                    "priority": 1,
+                }
+            ],
+        }
+    ]
+    profile_data["projects_pool"] = []
+    profile_data["education"] = [
+        {
+            "degree": "Electrical Apprenticeship",
+            "institution": "Colorado Trade Institute",
+            "location": "Denver, CO",
+            "dates": "2016 - 2020",
+            "include_by_default": True,
+        }
+    ]
+    profile_data["certifications"] = ["OSHA 30"]
+    profile = MasterProfile.model_validate(profile_data)
+    basics = dict(profile_data["basics"])
+    basics.pop("extra_custom_field", None)
+    tailored = TailoredResume.model_validate(
+        {
+            "basics": basics,
+            "summary": "Licensed electrician experienced in HVAC and OSHA compliance.",
+            "summary_angle": "general",
+            "target_role": "Commercial Electrician",
+            "skills": {
+                "Electrical Systems": ["Conduit Bending", "Panel Upgrades"],
+                "HVAC": ["Thermostat Wiring"],
+            },
+            "experience": [
+                {
+                    "id": "exp-elec-1",
+                    "role": "Journeyman Electrician",
+                    "company": "Summit Power LLC",
+                    "location": "Denver, CO",
+                    "dates": "2020 - Present",
+                    "bullets": ["Completed commercial panel upgrades under OSHA guidelines."],
+                }
+            ],
+            "projects": [],
+            "education": [
+                {
+                    "degree": "Electrical Apprenticeship",
+                    "institution": "Colorado Trade Institute",
+                    "location": "Denver, CO",
+                    "dates": "2016 - 2020",
+                    "include_by_default": True,
+                }
+            ],
+            "certifications": ["OSHA 30"],
+        }
+    )
+
+    kw_file = tmp_path / "electrician_keywords.txt"
+    kw_file.write_text("# Trades keywords\nBlueprint Reading\nLoad Calculation\n", encoding="utf-8")
+    extra_keywords = load_keywords_file(kw_file)
+
+    jd_text = (
+        "Hiring Commercial Electrician with HVAC, OSHA, CPR, and CDL credentials. "
+        "Must handle Panel Upgrades, Blueprint Reading, and Load Calculation. "
+        "Modern buildings may reference Kubernetes dashboards."
+    )
+    cov = compute_keyword_coverage(
+        tailored, jd_text, profile=profile, extra_keywords=extra_keywords
+    )
+    matched_lower = {kw.lower() for kw in cov.matched_keywords}
+    missing_lower = {kw.lower() for kw in cov.missing_keywords}
+
+    assert {"hvac", "osha", "panel upgrades"} <= matched_lower
+    assert {"cpr", "cdl", "blueprint reading", "load calculation"} <= missing_lower
+    assert "kubernetes" not in matched_lower and "kubernetes" not in missing_lower
