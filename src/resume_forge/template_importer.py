@@ -2336,7 +2336,7 @@ def import_template(
             )
     if model is not None and normalized_provider is None and llm_provider is None:
         raise TemplateImportError(
-            "Option --model requires --provider (local or gemini)."
+            "Option --model requires --provider (local, gemini, openai, or anthropic)."
         )
 
     # Validate sample archive before resolving overwrite/LLM calls.

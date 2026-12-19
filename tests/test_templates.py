@@ -391,6 +391,12 @@ def test_readme_documents_principles_cli_privacy_and_tests() -> None:
     assert "--pdf" not in lower
     assert "--style" not in lower
 
+    # `import-profile` appears immediately after `init` in Quickstart & Commands
+    init_idx = lower.index("# 1. init")
+    import_profile_idx = lower.index("# 2. import-profile")
+    validate_idx = lower.index("# 3. validate")
+    assert init_idx < import_profile_idx < validate_idx
+
     for expected in (
         "local-first",
         "offline-capable",
@@ -404,9 +410,14 @@ def test_readme_documents_principles_cli_privacy_and_tests() -> None:
         "pkg install",
         "pip install git+",
         "init",
+        "import-profile",
+        "path/to/resume.docx -o data/master_profile.json",
+        "data/master_profile.example.json",
+        "any llm of your choice",
+        "resume-forge validate",
         "validate",
         "import-template",
-        "--provider local|gemini",
+        "--provider local|gemini|openai|anthropic",
         "render",
         "--input",
         "--template",
@@ -415,6 +426,9 @@ def test_readme_documents_principles_cli_privacy_and_tests() -> None:
         "Ollama",
         "LM Studio",
         "Gemini",
+        "OpenAI",
+        "Anthropic",
+        "OpenAI-compatible API",
         "batch",
         "SHA-256",
         "verify",

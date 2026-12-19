@@ -46,7 +46,12 @@ def load_job_description(jd_path: Path) -> str:
 def build_tailoring_prompt(profile: MasterProfile, jd_text: str) -> str:
     """Build a strictly grounded tailoring prompt embedding MasterProfile facts and rules."""
     profile_json = json.dumps(profile.model_dump(mode="json"), indent=2)
-    rules_json = json.dumps(profile.meta.tailoring_rules, indent=2)
+    tailoring_rules = (
+        profile.meta.tailoring_rules
+        if profile.meta is not None and profile.meta.tailoring_rules is not None
+        else []
+    )
+    rules_json = json.dumps(tailoring_rules, indent=2)
     schema_json = json.dumps(TailoredResume.model_json_schema(), indent=2)
 
     return (

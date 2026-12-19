@@ -34,16 +34,16 @@ class ProfileMeta(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    schema_version: NonEmptyStr
-    owner: NonEmptyStr
-    years_of_experience: StrictInt | StrictFloat = Field(ge=0)
-    primary_focus: NonEmptyStr
-    primary_domain: NonEmptyStr
-    career_interests: list[StrictStr]
-    secondary_strengths: list[StrictStr]
-    description: StrictStr
-    tailoring_rules: list[StrictStr] | dict[StrictStr, Any]
-    status: NonEmptyStr
+    schema_version: NonEmptyStr | None = None
+    owner: NonEmptyStr | None = None
+    years_of_experience: StrictInt | StrictFloat | None = Field(default=None, ge=0)
+    primary_focus: NonEmptyStr | None = None
+    primary_domain: NonEmptyStr | None = None
+    career_interests: list[StrictStr] = Field(default_factory=list)
+    secondary_strengths: list[StrictStr] = Field(default_factory=list)
+    description: StrictStr | None = None
+    tailoring_rules: list[StrictStr] | dict[StrictStr, Any] | None = None
+    status: NonEmptyStr | None = None
 
 
 class Basics(BaseModel):
@@ -52,13 +52,13 @@ class Basics(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     name: NonEmptyStr
-    location: NonEmptyStr
-    email: EmailStr
-    phone: NonEmptyStr
-    linkedin: AnyHttpUrl
-    github: AnyHttpUrl
-    languages_spoken: list[StrictStr]
-    target_titles: list[StrictStr]
+    location: NonEmptyStr | None = None
+    email: EmailStr | None = None
+    phone: NonEmptyStr | None = None
+    linkedin: AnyHttpUrl | None = None
+    github: AnyHttpUrl | None = None
+    languages_spoken: list[StrictStr] = Field(default_factory=list)
+    target_titles: list[StrictStr] = Field(default_factory=list)
     google_play_dev: AnyHttpUrl | None = None
 
 
@@ -118,13 +118,13 @@ class MasterProfile(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
-    meta: ProfileMeta
+    meta: ProfileMeta | None = None
     basics: Basics
-    summary_pool: dict[StrictStr, StrictStr]
-    skills_pool: dict[StrictStr, list[StrictStr]]
-    experience_pool: list[ExperienceEntry]
+    summary_pool: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+    skills_pool: dict[StrictStr, list[StrictStr]] = Field(default_factory=dict)
+    experience_pool: list[ExperienceEntry] = Field(default_factory=list)
     projects_pool: list[ProjectEntry] = Field(default_factory=list)
-    education: list[EducationEntry]
+    education: list[EducationEntry] = Field(default_factory=list)
     certifications: list[StrictStr] = Field(default_factory=list)
 
 
@@ -134,13 +134,13 @@ class TailoredBasics(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: NonEmptyStr
-    location: NonEmptyStr
-    email: EmailStr
-    phone: NonEmptyStr
-    linkedin: AnyHttpUrl
-    github: AnyHttpUrl
-    languages_spoken: list[StrictStr]
-    target_titles: list[StrictStr]
+    location: NonEmptyStr | None = None
+    email: EmailStr | None = None
+    phone: NonEmptyStr | None = None
+    linkedin: AnyHttpUrl | None = None
+    github: AnyHttpUrl | None = None
+    languages_spoken: list[StrictStr] = Field(default_factory=list)
+    target_titles: list[StrictStr] = Field(default_factory=list)
     google_play_dev: AnyHttpUrl | None = None
 
 

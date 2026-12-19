@@ -287,16 +287,24 @@ def _build_story(resume: TailoredResume, theme: _PDFTheme) -> list[Flowable]:
         story.append(Paragraph(_esc(resume.target_role), styles["role"]))
 
     contact_parts = [
-        _esc(resume.basics.location),
-        _esc(resume.basics.email),
-        _esc(resume.basics.phone),
+        _esc(part)
+        for part in (resume.basics.location, resume.basics.email, resume.basics.phone)
+        if part
     ]
-    story.append(Paragraph(" | ".join(contact_parts), styles["contact"]))
+    if contact_parts:
+        story.append(Paragraph(" | ".join(contact_parts), styles["contact"]))
 
-    links_parts = [_esc(resume.basics.linkedin), _esc(resume.basics.github)]
-    if resume.basics.google_play_dev:
-        links_parts.append(_esc(resume.basics.google_play_dev))
-    story.append(Paragraph(" | ".join(links_parts), styles["contact"]))
+    links_parts = [
+        _esc(part)
+        for part in (
+            resume.basics.linkedin,
+            resume.basics.github,
+            resume.basics.google_play_dev,
+        )
+        if part
+    ]
+    if links_parts:
+        story.append(Paragraph(" | ".join(links_parts), styles["contact"]))
 
     if resume.basics.languages_spoken:
         langs = ", ".join(_esc(lang) for lang in resume.basics.languages_spoken)

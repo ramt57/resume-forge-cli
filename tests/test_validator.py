@@ -209,3 +209,19 @@ def test_example_master_profile_is_valid_without_warnings() -> None:
     assert result.errors == []
     assert result.placeholder_warnings == []
     assert result.unknown_key_warnings == []
+
+
+def test_validate_profile_data_minimal_imported_profile_is_valid() -> None:
+    result = validate_profile_data(
+        {
+            "basics": {"name": "Alex Rivera"},
+            "experience_pool": [],
+            "education": [],
+        }
+    )
+
+    assert result.is_valid
+    assert result.profile is not None
+    assert result.profile.meta is None
+    assert result.profile.summary_pool == {}
+    assert result.errors == []

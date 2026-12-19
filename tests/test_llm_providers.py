@@ -6,16 +6,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import anthropic
 import httpx2
 import openai
 import pytest
 from google.genai import errors as genai_errors
 from pydantic import BaseModel, ConfigDict
 
+from resume_forge.llm.anthropic_provider import DEFAULT_ANTHROPIC_MODEL, AnthropicProvider
 from resume_forge.llm.base import LLMConfigError, LLMConnectionError, SchemaValidationError
-from resume_forge.llm.factory import create_provider
+from resume_forge.llm.factory import SUPPORTED_PROVIDERS, create_provider
 from resume_forge.llm.gemini_provider import DEFAULT_GEMINI_MODEL, GeminiProvider
 from resume_forge.llm.local_provider import LocalOpenAIProvider
+from resume_forge.llm.openai_provider import DEFAULT_OPENAI_MODEL, OpenAIProvider
 
 
 class _StrictSample(BaseModel):
@@ -225,6 +228,11 @@ def test_create_provider_missing_or_invalid_config_errors(
         "LOCAL_LLM_API_KEY",
         "GEMINI_API_KEY",
         "GEMINI_MODEL",
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_MODEL",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -235,7 +243,7 @@ def test_create_provider_missing_or_invalid_config_errors(
         create_provider(dotenv_path=empty_env)
 
     with pytest.raises(LLMConfigError, match="Unsupported provider"):
-        create_provider(provider_name="anthropic", dotenv_path=empty_env)
+        create_provider(provider_name="cohere", dotenv_path=empty_env)
 
     with pytest.raises(LLMConfigError, match="LOCAL_LLM_BASE_URL"):
         create_provider(provider_name="local", dotenv_path=empty_env)
@@ -246,6 +254,121 @@ def test_create_provider_missing_or_invalid_config_errors(
 
     with pytest.raises(LLMConfigError, match="GEMINI_API_KEY"):
         create_provider(provider_name="gemini", dotenv_path=empty_env)
+
+    with pytest.raises(LLMConfigError, match="OPENAI_API_KEY"):
+        create_provider(provider_name="openai", dotenv_path=empty_env)
+
+    with pytest.raises(LLMConfigError, match="ANTHROPIC_API_KEY"):
+        create_provider(provider_name="anthropic", dotenv_path=empty_env)
+
+
+def test_openai_provider_parses_json_and_sanitizes_api_key() -> None:
+    msg = SimpleNamespace(content='{"title": "Backend Engineer", "score": 91}')
+    resp = SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+    client, completions = _make_local_client([resp])
+
+    provider = OpenAIProvider(api_key="sk-test-secret", client=client)
+    result = provider.generate_structured("prompt", _StrictSample)
+
+    assert provider.model_name == DEFAULT_OPENAI_MODEL == "gpt-4o-mini"
+    assert result == _StrictSample(title="Backend Engineer", score=91)
+    assert completions.calls[0]["response_format"] == {"type": "json_object"}
+
+    secret = "sk-openai-secret-999"
+    err = openai.AuthenticationError(
+        message=f"Bad key {secret}",
+        response=_dummy_response(401, {"error": {"message": f"Bad key {secret}"}}),
+        body=None,
+    )
+    err_client, _ = _make_local_client([err])
+    err_provider = OpenAIProvider(api_key=secret, client=err_client)
+    with pytest.raises(LLMConnectionError) as exc_info:
+        err_provider.generate_structured("prompt", _StrictSample)
+    assert secret not in str(exc_info.value)
+
+
+class _FakeAnthropicMessages:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self._outcomes = list(outcomes)
+        self.calls: list[dict[str, Any]] = []
+
+    def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        next_item = self._outcomes.pop(0)
+        if isinstance(next_item, Exception):
+            raise next_item
+        return next_item
+
+
+def test_anthropic_provider_parses_json_and_sanitizes_api_key() -> None:
+    block = SimpleNamespace(
+        type="text",
+        text='```json\n{"title": "Data Engineer", "score": 87}\n```',
+    )
+    resp = SimpleNamespace(content=[block])
+    messages = _FakeAnthropicMessages([resp])
+    client = SimpleNamespace(messages=messages)
+
+    provider = AnthropicProvider(api_key="sk-ant-test", client=client)
+    result = provider.generate_structured("prompt", _StrictSample)
+
+    assert provider.model_name == DEFAULT_ANTHROPIC_MODEL == "claude-sonnet-4-20250514"
+    assert result == _StrictSample(title="Data Engineer", score=87)
+    assert messages.calls[0]["model"] == DEFAULT_ANTHROPIC_MODEL
+
+    secret = "sk-ant-secret-888"
+    req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    status_resp = httpx2.Response(status_code=401, json={"error": {"message": secret}}, request=req)
+    api_err = anthropic.APIStatusError(
+        message=f"Invalid key {secret}",
+        response=status_resp,
+        body={"error": {"message": secret}},
+    )
+    err_client = SimpleNamespace(messages=_FakeAnthropicMessages([api_err]))
+    err_provider = AnthropicProvider(api_key=secret, client=err_client)
+    with pytest.raises(LLMConnectionError) as exc_info:
+        err_provider.generate_structured("prompt", _StrictSample)
+    assert secret not in str(exc_info.value)
+
+
+def test_create_provider_selects_openai_and_anthropic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in (
+        "RESUME_FORGE_PROVIDER",
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    assert SUPPORTED_PROVIDERS == ("local", "gemini", "openai", "anthropic")
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(
+        "\n".join(
+            [
+                "OPENAI_API_KEY=dotenv-openai-key",
+                "OPENAI_BASE_URL=https://custom.example/v1",
+                "ANTHROPIC_API_KEY=dotenv-anthropic-key",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    openai_p = create_provider(provider_name="openai", dotenv_path=dotenv_file)
+    assert isinstance(openai_p, OpenAIProvider)
+    assert openai_p.model_name == DEFAULT_OPENAI_MODEL
+    assert openai_p.base_url == "https://custom.example/v1"
+
+    anthropic_p = create_provider(
+        provider_name="anthropic",
+        model="claude-sonnet-4-20250514",
+        dotenv_path=dotenv_file,
+    )
+    assert isinstance(anthropic_p, AnthropicProvider)
+    assert anthropic_p.model_name == "claude-sonnet-4-20250514"
 
 
 def test_create_provider_uses_cwd_dotenv_and_ignores_repo_dotenv(

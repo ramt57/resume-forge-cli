@@ -34,6 +34,11 @@ from resume_forge.pdf import (
     normalize_pdf_style,
     render_resume_pdf,
 )
+from resume_forge.profile_importer import (
+    DEFAULT_PROFILE_OUTPUT,
+    ProfileImportError,
+    import_profile,
+)
 from resume_forge.renderer import RenderError, load_resume_input, render_resume
 from resume_forge.resources import read_starter_bytes, resolve_template_path
 from resume_forge.schema import MasterProfile, TailoredResume
@@ -504,12 +509,86 @@ def init(
 
     console.print(
         Panel(
-            "1. Fill in [cyan]data/master_profile.json[/cyan] with your career history\n"
-            "2. Configure [cyan].env[/cyan] with your LLM provider "
-            "([bold]local[/bold] or [bold]gemini[/bold])\n"
+            "1. Create [cyan]data/master_profile.json[/cyan] with "
+            "[bold]resume-forge import-profile resume.docx[/bold] (or fill it manually)\n"
+            "2. Configure [cyan].env[/cyan] with a local model (Ollama/LM Studio) or cloud "
+            "provider ([bold]gemini[/bold], [bold]openai[/bold], [bold]anthropic[/bold])\n"
             "3. Drop job descriptions (.txt or .md) into [cyan]jds/[/cyan]\n"
             "4. Run [bold]resume-forge batch[/bold]",
             title="[bold green]Next Steps[/bold green]",
+            border_style="green",
+        )
+    )
+
+
+@app.command("import-profile")
+def import_profile_cmd(
+    input_file: Annotated[
+        Path,
+        typer.Argument(
+            help="Path to an existing resume file (.docx, or .pdf when pypdf is installed)."
+        ),
+    ],
+    output: Annotated[
+        Path,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Destination path for the validated MasterProfile JSON file.",
+        ),
+    ] = DEFAULT_PROFILE_OUTPUT,
+    provider: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help=(
+                "LLM provider ('local', 'gemini', 'openai', or 'anthropic'). "
+                "Defaults to RESUME_FORGE_PROVIDER."
+            ),
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            "-m",
+            help="Optional model override for the active provider.",
+        ),
+    ] = None,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Overwrite the output file if it already exists.",
+        ),
+    ] = False,
+) -> None:
+    """Import an existing .docx (or .pdf) resume into a validated master_profile.json."""
+    try:
+        result = import_profile(
+            input_file,
+            output_path=output,
+            provider_name=provider,
+            model=model,
+            force=force,
+        )
+    except ProfileImportError as exc:
+        console.print(f"[bold red]Import failed:[/bold red] {rich_escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        Panel(
+            f"[bold green]Saved MasterProfile[/bold green] to "
+            f"[cyan]{result.output_path}[/cyan]\n"
+            f"Provider: [bold]{result.provider_name}[/bold] "
+            f"([dim]{result.model_name}[/dim]) · "
+            f"{result.experience_count} experience, "
+            f"{result.projects_count} projects, "
+            f"{result.education_count} education\n"
+            "Review facts for accuracy, then run "
+            "[bold]resume-forge validate[/bold].",
+            title="[bold green]Profile Imported[/bold green]",
             border_style="green",
         )
     )
@@ -524,9 +603,14 @@ def validate(
 ) -> None:
     """Validate a master_profile.json file against the MasterProfile schema."""
     profile = _require_valid_profile(path)
+    owner = (
+        profile.meta.owner
+        if profile.meta is not None and profile.meta.owner
+        else profile.basics.name
+    )
     console.print(
         f"[bold green]Valid MasterProfile[/bold green] for "
-        f"[bold]{profile.meta.owner}[/bold] ([cyan]{path}[/cyan]) - "
+        f"[bold]{owner}[/bold] ([cyan]{path}[/cyan]) - "
         f"{len(profile.experience_pool)} experience, "
         f"{len(profile.projects_pool)} projects, "
         f"{len(profile.education)} education entries."
@@ -634,7 +718,10 @@ def tailor(
         typer.Option(
             "--provider",
             "-p",
-            help="LLM provider ('local' or 'gemini'). Defaults to RESUME_FORGE_PROVIDER.",
+            help=(
+                "LLM provider ('local', 'gemini', 'openai', or 'anthropic'). "
+                "Defaults to RESUME_FORGE_PROVIDER."
+            ),
         ),
     ] = None,
     model: Annotated[
@@ -784,7 +871,10 @@ def batch(
         typer.Option(
             "--provider",
             "-p",
-            help="LLM provider ('local' or 'gemini'). Defaults to RESUME_FORGE_PROVIDER.",
+            help=(
+                "LLM provider ('local', 'gemini', 'openai', or 'anthropic'). "
+                "Defaults to RESUME_FORGE_PROVIDER."
+            ),
         ),
     ] = None,
     model: Annotated[
@@ -1334,8 +1424,8 @@ def import_template_cmd(
             "--provider",
             "-p",
             help=(
-                "Optional LLM provider ('local' or 'gemini') to assist section mapping. "
-                "Default: offline heuristic mode (zero LLM calls)."
+                "Optional LLM provider ('local', 'gemini', 'openai', or 'anthropic') "
+                "to assist section mapping. Default: offline heuristic mode (zero LLM calls)."
             ),
         ),
     ] = None,

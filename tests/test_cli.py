@@ -128,7 +128,7 @@ def test_cli_validate_warns_on_placeholders_and_unknown_keys_with_exit_0(tmp_pat
 
 def test_cli_validate_schema_error_exits_1(tmp_path: Path) -> None:
     payload = _valid_payload()
-    del payload["basics"]["email"]
+    del payload["basics"]["name"]
 
     profile = tmp_path / "invalid.json"
     profile.write_text(json.dumps(payload), encoding="utf-8")
@@ -136,7 +136,7 @@ def test_cli_validate_schema_error_exits_1(tmp_path: Path) -> None:
     result = runner.invoke(app, ["validate", str(profile)])
 
     assert result.exit_code == 1
-    assert "basics.email" in result.output
+    assert "basics.name" in result.output
 
 
 def _build_fixture_template(path: Path) -> Path:
@@ -1800,7 +1800,7 @@ def test_import_template_cli_provider_mock_fallback_and_flag_errors(
     # Unsupported --provider and --model without --provider
     bad_prov = runner.invoke(
         app,
-        ["import-template", str(sample), "-o", str(tmp_path / "a.docx"), "-p", "openai"],
+        ["import-template", str(sample), "-o", str(tmp_path / "a.docx"), "-p", "cohere"],
     )
     assert bad_prov.exit_code == 1
     assert "Unsupported provider" in bad_prov.output

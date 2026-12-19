@@ -793,6 +793,6 @@ def test_llm_cross_container_body_blocks_falls_back(tmp_path: Path) -> None:
 def test_provider_and_model_flag_validation(tmp_path: Path) -> None:
     sample = _build_clean_sample_docx(tmp_path / "sample.docx")
     with pytest.raises(TemplateImportError, match="Unsupported provider"):
-        import_template(sample, output_path=tmp_path / "out.docx", provider="openai")
+        import_template(sample, output_path=tmp_path / "out.docx", provider="cohere")
     with pytest.raises(TemplateImportError, match="--model requires --provider"):
         import_template(sample, output_path=tmp_path / "out.docx", model="qwen2.5:14b")

@@ -73,7 +73,56 @@ def test_master_profile_defaults_optional_lists_and_allows_meta_extras() -> None
 
     assert profile.projects_pool == []
     assert profile.certifications == []
+    assert profile.meta is not None
     assert profile.meta.model_extra == {"custom_tag": "v2-ready"}
+
+
+def test_master_profile_allows_omitted_meta_summary_and_optional_contact_fields() -> None:
+    minimal = MasterProfile.model_validate(
+        {
+            "basics": {"name": "Alex Rivera"},
+        }
+    )
+    assert minimal.meta is None
+    assert minimal.basics.name == "Alex Rivera"
+    assert minimal.basics.email is None
+    assert minimal.basics.phone is None
+    assert minimal.basics.linkedin is None
+    assert minimal.basics.github is None
+    assert minimal.basics.location is None
+    assert minimal.basics.languages_spoken == []
+    assert minimal.basics.target_titles == []
+    assert minimal.summary_pool == {}
+    assert minimal.skills_pool == {}
+    assert minimal.experience_pool == []
+    assert minimal.education == []
+
+
+def test_tailored_resume_allows_omitted_optional_contact_fields() -> None:
+    resume = TailoredResume.model_validate(
+        {
+            "basics": {"name": "Alex Rivera"},
+            "summary": "Backend engineer focused on Python APIs.",
+            "skills": {"languages": ["Python"]},
+            "experience": [],
+            "education": [],
+        }
+    )
+    assert resume.basics.name == "Alex Rivera"
+    assert resume.basics.email is None
+    assert resume.basics.phone is None
+    assert resume.basics.linkedin is None
+    assert resume.basics.github is None
+    assert resume.basics.location is None
+    assert resume.basics.languages_spoken == []
+    assert resume.basics.target_titles == []
+
+
+def test_master_profile_still_validates_optional_email_and_url_when_provided() -> None:
+    with pytest.raises(ValidationError):
+        MasterProfile.model_validate({"basics": {"name": "Alex Rivera", "email": "bad-email"}})
+    with pytest.raises(ValidationError):
+        MasterProfile.model_validate({"basics": {"name": "Alex Rivera", "linkedin": "not-a-url"}})
 
 
 def test_master_profile_enforces_strict_scalar_types() -> None:

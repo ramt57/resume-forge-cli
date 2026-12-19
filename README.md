@@ -72,25 +72,34 @@ pip install git+https://github.com/ramt57/resume-forge-cli.git
 # 1. init — create workspace (data/, jds/, output/, templates/, .env)
 resume-forge init
 
-# 2. validate — verify data/master_profile.json
+# 2. import-profile — parse an existing .docx (or .pdf) into data/master_profile.json
+#    using a local model (Ollama/LM Studio) or cloud provider (Gemini, OpenAI, Anthropic, or OpenAI-compatible API)
+resume-forge import-profile path/to/resume.docx -o data/master_profile.json
+
+# 3. validate — verify data/master_profile.json
 resume-forge validate
 
-# 3. import-template — convert a sample .docx into a reusable template
-#    (offline by default; optional --provider local|gemini for LLM mapping)
+# 4. import-template — convert a sample .docx into a reusable template
+#    (offline by default; optional --provider local|gemini|openai|anthropic for LLM mapping)
 resume-forge import-template sample.docx --output templates/custom.docx
 
-# 4. render — deterministic, zero-LLM template rendering
+# 5. render — deterministic, zero-LLM template rendering
 resume-forge render --input data/master_profile.json --template templates/ats_modern.docx --output output/resume.docx
 
-# 5. tailor — tailor a single JD using your configured LLM (Ollama/LM Studio or Gemini)
+# 6. tailor — tailor a single JD with your configured local or cloud LLM provider
 resume-forge tailor jds/role.txt --template templates/ats_modern.docx
 
-# 6. batch — tailor an entire folder of JDs with SHA-256 caching
+# 7. batch — tailor an entire folder of JDs with SHA-256 caching
 resume-forge batch jds --template templates/ats_modern.docx
 
-# 7. verify — check generated .docx for broken or leftover Jinja tags
+# 8. verify — check generated .docx for broken or leftover Jinja tags
 resume-forge verify output/role.docx --profile data/master_profile.json
 ```
+
+### Creating `data/master_profile.json`
+
+- **CLI import:** Run `resume-forge import-profile path/to/resume.docx -o data/master_profile.json`, review the output, and run `resume-forge validate`.
+- **Manual / any LLM:** Paste your existing resume text + `data/master_profile.example.json` into any LLM of your choice, save the JSON to `data/master_profile.json`, and run `resume-forge validate`.
 
 ## Important Notes
 
