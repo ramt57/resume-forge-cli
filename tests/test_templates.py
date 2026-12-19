@@ -381,52 +381,58 @@ def test_readme_documents_principles_cli_privacy_and_tests() -> None:
     assert README_PATH.is_file()
     content = README_PATH.read_text(encoding="utf-8")
     assert content.strip()
+    lower = content.lower()
+
+    # Concise layout and collapsible install blocks
+    assert len(content.splitlines()) < 140
+    assert content.count("<details>") == 5
+
+    # Excluded flags must not appear anywhere in README.md
+    assert "--pdf" not in lower
+    assert "--style" not in lower
 
     for expected in (
-        "offline-first",
-        "deterministic",
-        "anti-hallucination",
-        "LibreOffice",
-        "uv sync",
-        "uv run resume-forge init",
+        "local-first",
+        "offline-capable",
+        "master_profile.json",
+        "docxtpl",
+        "uv tool install git+",
+        "resume-forge-linux",
+        "resume-forge-macos",
+        "Intel Macs",
+        "resume-forge-windows.exe",
+        "pkg install",
+        "pip install git+",
+        "init",
+        "validate",
+        "import-template",
+        "--provider local|gemini",
+        "render",
+        "--input",
+        "--template",
+        "--output",
+        "tailor",
         "Ollama",
         "LM Studio",
         "Gemini",
-        "init",
-        "validate",
-        "render",
-        "tailor",
-        "verify",
         "batch",
-        "--pdf",
-        "--save-json",
-        "--template",
-        "--style",
-        "--strict",
-        "--force",
+        "SHA-256",
+        "verify",
+        "Content vs. Layout",
+        "Getting a PDF",
+        "soffice --headless --convert-to pdf",
+        "Custom templates",
+        ".get()",
+        "{%p",
         "data/master_profile.json",
         "jds/",
         "output/",
         ".env",
+        "Contributing",
         "uv run ruff check .",
         "uv run pytest",
-        "import-template",
-        "<sample_docx>",
-        "--output",
-        "--provider",
-        "--model",
-        "--force",
-        "Create Your Own Template",
-        "basics",
-        "target_role",
-        "summary",
-        "skills",
-        "experience",
-        "projects",
-        "education",
-        "certifications",
     ):
-        assert expected.lower() in content.lower(), f"Missing '{expected}' in README.md"
+        assert expected.lower() in lower, f"Missing '{expected}' in README.md"
 
 
 def test_github_actions_ci_workflow_is_valid_yaml_and_offline() -> None:

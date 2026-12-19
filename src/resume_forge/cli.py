@@ -559,12 +559,37 @@ def render(
             help="Destination path for the rendered .docx resume.",
         ),
     ] = DEFAULT_OUTPUT_PATH,
+    pdf: Annotated[
+        bool,
+        typer.Option(
+            "--pdf",
+            help="Also render an ATS-safe .pdf directly in pure Python.",
+        ),
+    ] = False,
+    style: Annotated[
+        str,
+        typer.Option(
+            "--style",
+            help="PDF visual style ('classic' or 'modern').",
+        ),
+    ] = "classic",
 ) -> None:
     """Render a MasterProfile or TailoredResume JSON deterministically into a .docx resume."""
+    try:
+        resolved_style = normalize_pdf_style(style)
+    except PDFExportError as exc:
+        console.print(f"[bold red]Render failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
     try:
         resume, source_kind = load_resume_input(input_path)
         resolved_template = resolve_template_path(template_path)
         rendered_path = render_resume(resume, resolved_template, output_path)
+        pdf_result = (
+            render_resume_pdf(resume, output_path.with_suffix(".pdf"), style=resolved_style)
+            if pdf
+            else None
+        )
     except RenderError as exc:
         console.print(f"[bold red]Render failed:[/bold red] {exc}")
         if not input_path.exists() and input_path == DEFAULT_PROFILE_PATH:
@@ -573,11 +598,20 @@ def render(
                 "or pass --input with an explicit file path.[/dim]"
             )
         raise typer.Exit(code=1) from exc
+    except PDFExportError as exc:
+        console.print(f"[bold red]PDF export failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
 
     source_label = "MasterProfile" if source_kind == "master_profile" else "TailoredResume"
+    pdf_note = ""
+    if pdf_result is not None:
+        page_label = "page" if pdf_result.page_count == 1 else "pages"
+        pdf_note = (
+            f" (PDF: [cyan]{pdf_result.output_path}[/cyan], {pdf_result.page_count} {page_label})"
+        )
     console.print(
         f"[bold green]Rendered {source_label}[/bold green] for "
-        f"[bold]{resume.basics.name}[/bold] -> [cyan]{rendered_path}[/cyan]"
+        f"[bold]{resume.basics.name}[/bold] -> [cyan]{rendered_path}[/cyan]{pdf_note}"
     )
 
 

@@ -1407,6 +1407,66 @@ def test_render_modern_template_passes_verify(tmp_path: Path) -> None:
     assert verify_res.exit_code == 0, verify_res.output
 
 
+def test_render_pdf_and_style_options_offline(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    example_profile = repo_root / "data" / "master_profile.example.json"
+    out_docx = tmp_path / "out.docx"
+    out_pdf = tmp_path / "out.pdf"
+
+    res_pdf = runner.invoke(
+        app,
+        [
+            "render",
+            "--input",
+            str(example_profile),
+            "--output",
+            str(out_docx),
+            "--pdf",
+            "--style",
+            "modern",
+        ],
+    )
+    assert res_pdf.exit_code == 0, res_pdf.output
+    assert out_docx.is_file()
+    assert out_pdf.is_file()
+    assert "out.pdf" in res_pdf.output
+    assert "page" in res_pdf.output
+    assert "→" not in res_pdf.output
+
+    # Invalid --style exits with code 1
+    bad_docx = tmp_path / "bad.docx"
+    res_bad = runner.invoke(
+        app,
+        [
+            "render",
+            "--input",
+            str(example_profile),
+            "--output",
+            str(bad_docx),
+            "--style",
+            "invalid",
+        ],
+    )
+    assert res_bad.exit_code == 1
+    assert not bad_docx.exists()
+
+    # Omitting --pdf writes only the .docx (no sibling .pdf)
+    docx_only = tmp_path / "docx_only.docx"
+    res_only = runner.invoke(
+        app,
+        [
+            "render",
+            "--input",
+            str(example_profile),
+            "--output",
+            str(docx_only),
+        ],
+    )
+    assert res_only.exit_code == 0, res_only.output
+    assert docx_only.is_file()
+    assert not docx_only.with_suffix(".pdf").exists()
+
+
 def test_tailor_and_batch_pdf_style_validation_and_cache_invalidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
