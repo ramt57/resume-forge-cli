@@ -19,6 +19,8 @@ from resume_forge.llm.base import (
 class LocalOpenAIProvider(LLMProvider):
     """Structured-output provider backed by a local OpenAI-compatible HTTP endpoint."""
 
+    provider_name: str = "local"
+
     def __init__(
         self,
         base_url: str,

@@ -3,16 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
+from dataclasses import dataclass, field
+from importlib import resources
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 import typer
 from pydantic import ValidationError
 from rich.console import Console
 from rich.panel import Panel
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
-from resume_forge.llm import LLMProviderError, create_provider
+from resume_forge.cache import (
+    CACHE_FILENAME,
+    CacheFlags,
+    build_cache_entry,
+    compute_cache_key,
+    load_cache_manifest,
+    lookup_cache_hit,
+    save_cache_manifest,
+)
+from resume_forge.llm import LLMProvider, LLMProviderError, create_provider
 from resume_forge.pdf import PDFExportError, count_pdf_pages, render_resume_pdf
 from resume_forge.renderer import RenderError, load_resume_input, render_resume
 from resume_forge.schema import MasterProfile, TailoredResume
@@ -33,9 +46,70 @@ from resume_forge.verifier import (
 
 DEFAULT_PROFILE_PATH = Path("data/master_profile.json")
 EXAMPLE_PROFILE_PATH = Path("data/master_profile.example.json")
+DEFAULT_ENV_PATH = Path(".env")
+EXAMPLE_ENV_PATH = Path(".env.example")
+DEFAULT_JDS_DIR = Path("jds")
 DEFAULT_TEMPLATE_PATH = Path("templates/ats_classic.docx")
 DEFAULT_OUTPUT_PATH = Path("output/resume.docx")
 DEFAULT_OUTPUT_DIR = Path("output")
+WORKSPACE_DIRS: tuple[Path, ...] = (
+    Path("data"),
+    DEFAULT_JDS_DIR,
+    DEFAULT_OUTPUT_DIR,
+    Path("templates"),
+)
+_SUPPORTED_JD_EXTENSIONS = frozenset({".txt", ".md"})
+_STARTER_TARGETS: tuple[tuple[Path, Path, str], ...] = (
+    (DEFAULT_PROFILE_PATH, EXAMPLE_PROFILE_PATH, "master_profile.example.json"),
+    (DEFAULT_ENV_PATH, EXAMPLE_ENV_PATH, ".env.example"),
+)
+
+BatchStatus = Literal["DONE", "SKIPPED", "FAILED"]
+
+
+class InitError(Exception):
+    """Raised when workspace initialization cannot locate starter files or write outputs."""
+
+
+@dataclass(frozen=True)
+class InitResult:
+    """Summary of workspace directories and starter files handled by `init`."""
+
+    created_dirs: list[Path] = field(default_factory=list)
+    existing_dirs: list[Path] = field(default_factory=list)
+    created_files: list[Path] = field(default_factory=list)
+    overwritten_files: list[Path] = field(default_factory=list)
+    skipped_files: list[Path] = field(default_factory=list)
+    sources_used: dict[Path, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TailorPipelineResult:
+    """Structured outcome from executing the single-JD tailor/render/pdf/verify pipeline."""
+
+    tailored: TailoredResume
+    rendered_path: Path
+    json_path: Path | None
+    pdf_path: Path | None
+    pdf_page_count: int | None
+    report_path: Path | None
+    verification: VerificationReport
+    model_name: str
+
+
+@dataclass(frozen=True)
+class BatchItemResult:
+    """Summary record for a single JD processed in `resume-forge batch`."""
+
+    jd_filename: str
+    status: BatchStatus
+    output_path: Path | None = None
+    keyword_coverage_pct: float | None = None
+    pdf_page_count: int | None = None
+    pdf_warning: bool = False
+    pdf_strict_failed: bool = False
+    error: str | None = None
+
 
 app = typer.Typer(
     name="resume-forge",
@@ -188,6 +262,244 @@ def main() -> None:
     """Local-first ATS-safe resume CLI."""
 
 
+def _read_starter_bytes(local_src: Path, bundled_name: str) -> tuple[bytes, str]:
+    if local_src.is_file():
+        return local_src.read_bytes(), "local"
+    bundled = resources.files("resume_forge.starter").joinpath(bundled_name)
+    if bundled.is_file():
+        return bundled.read_bytes(), "bundled"
+    raise InitError(
+        f"Starter file not found locally ({local_src}) or in bundled package ({bundled_name})."
+    )
+
+
+def initialize_workspace(*, force: bool = False) -> InitResult:
+    """Create workspace directories and copy starter configuration files safely."""
+    created_dirs: list[Path] = []
+    existing_dirs: list[Path] = []
+    created_files: list[Path] = []
+    overwritten_files: list[Path] = []
+    skipped_files: list[Path] = []
+    sources_used: dict[Path, str] = {}
+
+    for directory in WORKSPACE_DIRS:
+        if directory.exists():
+            if not directory.is_dir():
+                raise InitError(f"Expected directory path is occupied by a file: {directory}")
+            existing_dirs.append(directory)
+        else:
+            directory.mkdir(parents=True, exist_ok=True)
+            created_dirs.append(directory)
+
+    for dest, local_src, bundled_name in _STARTER_TARGETS:
+        if dest.exists() and not force:
+            skipped_files.append(dest)
+            continue
+
+        existed = dest.exists()
+        starter_bytes, origin = _read_starter_bytes(local_src, bundled_name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(starter_bytes)
+        sources_used[dest] = origin
+        if existed:
+            overwritten_files.append(dest)
+        else:
+            created_files.append(dest)
+
+    return InitResult(
+        created_dirs=created_dirs,
+        existing_dirs=existing_dirs,
+        created_files=created_files,
+        overwritten_files=overwritten_files,
+        skipped_files=skipped_files,
+        sources_used=sources_used,
+    )
+
+
+def discover_jd_files(jd_dir: Path) -> list[Path]:
+    """Return sorted `.txt` and `.md` regular files directly inside `jd_dir`."""
+    candidates = [
+        entry
+        for entry in jd_dir.iterdir()
+        if entry.is_file() and entry.suffix.lower() in _SUPPORTED_JD_EXTENSIONS
+    ]
+    return sorted(candidates, key=lambda path: path.name)
+
+
+def _resolve_provider_name(llm_provider: Any, requested_provider: str | None) -> str:
+    attr = getattr(llm_provider, "provider_name", None)
+    if isinstance(attr, str) and attr.strip():
+        return attr.strip().lower()
+    if requested_provider and requested_provider.strip():
+        return requested_provider.strip().lower()
+    env_provider = os.getenv("RESUME_FORGE_PROVIDER")
+    if env_provider and env_provider.strip():
+        return env_provider.strip().lower()
+    return type(llm_provider).__name__.strip().lower()
+
+
+def _execute_tailor_pipeline(
+    *,
+    profile: MasterProfile,
+    jd_path: Path,
+    llm_provider: LLMProvider,
+    template_path: Path,
+    output_path: Path,
+    save_json: bool,
+    pdf: bool,
+    report: bool,
+    strict: bool,
+) -> TailorPipelineResult:
+    """Run tailor -> render -> optional json/pdf -> verify -> optional report without printing."""
+    jd_text = load_job_description(jd_path)
+    tailored = tailor_resume(profile, jd_text, llm_provider)
+    rendered_path = render_resume(tailored, template_path, output_path)
+
+    json_path: Path | None = None
+    if save_json:
+        json_path = output_path.with_suffix(".json")
+        json_path.write_text(tailored.model_dump_json(indent=2), encoding="utf-8")
+
+    pdf_path: Path | None = None
+    pdf_page_count: int | None = None
+    if pdf:
+        pdf_result = render_resume_pdf(tailored, output_path.with_suffix(".pdf"))
+        pdf_path = pdf_result.output_path
+        pdf_page_count = pdf_result.page_count
+
+    verification = verify_artifacts(
+        target_path=rendered_path,
+        tailored=tailored,
+        profile=profile,
+        docx_path=rendered_path,
+        jd_text=jd_text,
+        jd_path=jd_path,
+        pdf_path=pdf_path,
+        pdf_page_count=pdf_page_count,
+        strict=strict,
+    )
+
+    saved_report: Path | None = None
+    if report:
+        saved_report = write_markdown_report(verification, report_path_for(output_path))
+
+    return TailorPipelineResult(
+        tailored=tailored,
+        rendered_path=rendered_path,
+        json_path=json_path,
+        pdf_path=pdf_path,
+        pdf_page_count=pdf_page_count,
+        report_path=saved_report,
+        verification=verification,
+        model_name=llm_provider.model_name,
+    )
+
+
+def _summarize_verification_failures(report: VerificationReport) -> str:
+    reasons: list[str] = []
+    if report.grounding_issues:
+        reasons.append(f"Grounding failed ({len(report.grounding_issues)} issue(s))")
+    if report.template_issues:
+        reasons.append(f"Unrendered template markers ({len(report.template_issues)} found)")
+    if report.strict and report.pdf_page_count is not None and report.pdf_page_count > 1:
+        reasons.append(f"PDF exceeds 1 page ({report.pdf_page_count} pages) under --strict")
+    return "; ".join(reasons) or "Verification failed"
+
+
+def _format_keywords_cell(coverage_pct: float | None) -> str:
+    if coverage_pct is None:
+        return "N/A"
+    return f"{coverage_pct:.1f}%"
+
+
+def _format_pages_cell(item: BatchItemResult, *, pdf_enabled: bool) -> str:
+    if not pdf_enabled or item.pdf_page_count is None:
+        return "-"
+    if item.pdf_strict_failed:
+        return f"[bold red]{item.pdf_page_count} (STRICT)[/bold red]"
+    if item.pdf_warning:
+        return f"[bold yellow]{item.pdf_page_count} (WARN)[/bold yellow]"
+    return str(item.pdf_page_count)
+
+
+_BATCH_STATUS_STYLES: dict[BatchStatus, str] = {
+    "DONE": "bold green",
+    "SKIPPED": "cyan",
+    "FAILED": "bold red",
+}
+
+
+def _print_batch_summary(results: list[BatchItemResult], *, pdf_enabled: bool) -> None:
+    table = Table(title="Batch Summary", show_header=True, header_style="bold")
+    table.add_column("JD", style="bold")
+    table.add_column("Status")
+    table.add_column("Output")
+    table.add_column("Keywords")
+    table.add_column("Pages")
+    table.add_column("Error")
+
+    for item in results:
+        style = _BATCH_STATUS_STYLES[item.status]
+        status_text = f"[{style}]{item.status}[/{style}]"
+        output_text = str(item.output_path) if item.output_path is not None else "-"
+        error_text = " ".join(item.error.split()) if item.error else "-"
+        table.add_row(
+            item.jd_filename,
+            status_text,
+            output_text,
+            _format_keywords_cell(item.keyword_coverage_pct),
+            _format_pages_cell(item, pdf_enabled=pdf_enabled),
+            error_text,
+        )
+
+    console.print(table)
+
+
+@app.command("init")
+def init(
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Overwrite existing data/master_profile.json and .env with starter files.",
+        ),
+    ] = False,
+) -> None:
+    """Scaffold workspace directories and starter configuration files safely."""
+    try:
+        result = initialize_workspace(force=force)
+    except (InitError, OSError) as exc:
+        console.print(f"[bold red]Init failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    for directory in result.created_dirs:
+        console.print(f"[green]Created directory[/green] [cyan]{directory}/[/cyan]")
+    for path in result.created_files:
+        origin = result.sources_used.get(path, "local")
+        suffix = " (from bundled starter)" if origin == "bundled" else ""
+        console.print(f"[green]Created[/green] [cyan]{path}[/cyan]{suffix}")
+    for path in result.overwritten_files:
+        origin = result.sources_used.get(path, "local")
+        suffix = " (from bundled starter)" if origin == "bundled" else ""
+        console.print(f"[yellow]Overwrote[/yellow] [cyan]{path}[/cyan]{suffix}")
+    for path in result.skipped_files:
+        console.print(
+            f"[dim]Skipped existing[/dim] [cyan]{path}[/cyan] [dim](use --force to overwrite)[/dim]"
+        )
+
+    console.print(
+        Panel(
+            "1. Fill in [cyan]data/master_profile.json[/cyan] with your career history\n"
+            "2. Configure [cyan].env[/cyan] with your LLM provider "
+            "([bold]local[/bold] or [bold]gemini[/bold])\n"
+            "3. Drop job descriptions (.txt or .md) into [cyan]jds/[/cyan]\n"
+            "4. Run [bold]resume-forge batch[/bold]",
+            title="[bold green]Next Steps[/bold green]",
+            border_style="green",
+        )
+    )
+
+
 @app.command("validate")
 def validate(
     path: Annotated[
@@ -333,61 +645,369 @@ def tailor(
     resolved_output = output_path or (DEFAULT_OUTPUT_DIR / f"{jd_path.stem}_Resume.docx")
 
     try:
-        jd_text = load_job_description(jd_path)
         llm_provider = create_provider(provider_name=provider_name, model=model)
-        tailored = tailor_resume(profile, jd_text, llm_provider)
-        rendered_path = render_resume(tailored, template_path, resolved_output)
+        pipeline_result = _execute_tailor_pipeline(
+            profile=profile,
+            jd_path=jd_path,
+            llm_provider=llm_provider,
+            template_path=template_path,
+            output_path=resolved_output,
+            save_json=save_json,
+            pdf=pdf,
+            report=report,
+            strict=strict,
+        )
     except (TailoringError, LLMProviderError, RenderError) as exc:
         console.print(f"[bold red]Tailor failed:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
-
-    notes: list[str] = []
-    if save_json:
-        json_path = resolved_output.with_suffix(".json")
-        json_path.write_text(tailored.model_dump_json(indent=2), encoding="utf-8")
-        notes.append(f"JSON: [cyan]{json_path}[/cyan]")
-
-    pdf_path: Path | None = None
-    pdf_page_count: int | None = None
-    if pdf:
-        try:
-            pdf_result = render_resume_pdf(tailored, resolved_output.with_suffix(".pdf"))
-        except PDFExportError as exc:
-            console.print(f"[bold red]PDF export failed:[/bold red] {exc}")
-            raise typer.Exit(code=1) from exc
-        pdf_path = pdf_result.output_path
-        pdf_page_count = pdf_result.page_count
-        notes.append(f"PDF: [cyan]{pdf_path}[/cyan]")
-
-    try:
-        verification = verify_artifacts(
-            target_path=rendered_path,
-            tailored=tailored,
-            profile=profile,
-            docx_path=rendered_path,
-            jd_text=jd_text,
-            jd_path=jd_path,
-            pdf_path=pdf_path,
-            pdf_page_count=pdf_page_count,
-            strict=strict,
-        )
+    except PDFExportError as exc:
+        console.print(f"[bold red]PDF export failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
     except VerificationError as exc:
         console.print(f"[bold red]Verification failed:[/bold red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    if report:
-        saved_report = write_markdown_report(verification, report_path_for(resolved_output))
-        notes.append(f"Report: [cyan]{saved_report}[/cyan]")
+    notes: list[str] = []
+    if pipeline_result.json_path is not None:
+        notes.append(f"JSON: [cyan]{pipeline_result.json_path}[/cyan]")
+    if pipeline_result.pdf_path is not None:
+        notes.append(f"PDF: [cyan]{pipeline_result.pdf_path}[/cyan]")
+    if pipeline_result.report_path is not None:
+        notes.append(f"Report: [cyan]{pipeline_result.report_path}[/cyan]")
 
     extra = f" ({', '.join(notes)})" if notes else ""
     console.print(
         f"[bold green]Tailored resume[/bold green] for "
-        f"[bold]{tailored.basics.name}[/bold] using [cyan]{llm_provider.model_name}[/cyan] "
-        f"→ [cyan]{rendered_path}[/cyan]{extra}"
+        f"[bold]{pipeline_result.tailored.basics.name}[/bold] using "
+        f"[cyan]{pipeline_result.model_name}[/cyan] "
+        f"→ [cyan]{pipeline_result.rendered_path}[/cyan]{extra}"
     )
-    _print_verification_summary(verification)
+    _print_verification_summary(pipeline_result.verification)
 
-    if verification.has_failures:
+    if pipeline_result.verification.has_failures:
+        raise typer.Exit(code=1)
+
+
+@app.command("batch")
+def batch(
+    jd_dir: Annotated[
+        Path,
+        typer.Argument(help="Directory containing .txt and/or .md job descriptions."),
+    ] = DEFAULT_JDS_DIR,
+    input_path: Annotated[
+        Path,
+        typer.Option(
+            "--input",
+            "-i",
+            help="Path to the validated MasterProfile JSON file.",
+        ),
+    ] = DEFAULT_PROFILE_PATH,
+    provider_name: Annotated[
+        str | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="LLM provider ('local' or 'gemini'). Defaults to RESUME_FORGE_PROVIDER.",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            "--model",
+            "-m",
+            help="Optional model identifier override for the active provider.",
+        ),
+    ] = None,
+    template_path: Annotated[
+        Path,
+        typer.Option(
+            "--template",
+            "-t",
+            help="Path to the .docx template file.",
+        ),
+    ] = DEFAULT_TEMPLATE_PATH,
+    output_dir: Annotated[
+        Path,
+        typer.Option(
+            "--output-dir",
+            "-o",
+            help="Directory for generated resumes, reports, and .cache.json.",
+        ),
+    ] = DEFAULT_OUTPUT_DIR,
+    pdf: Annotated[
+        bool,
+        typer.Option(
+            "--pdf",
+            help="Also render an ATS-safe .pdf directly in pure Python and check page count.",
+        ),
+    ] = False,
+    save_json: Annotated[
+        bool,
+        typer.Option(
+            "--save-json",
+            help="Also write the validated TailoredResume JSON alongside each .docx.",
+        ),
+    ] = False,
+    report: Annotated[
+        bool,
+        typer.Option(
+            "--report/--no-report",
+            help="Write a Markdown quality gate report alongside each rendered resume.",
+        ),
+    ] = True,
+    strict: Annotated[
+        bool,
+        typer.Option(
+            "--strict",
+            help="Mark any JD whose PDF exceeds 1 page as FAILED and exit non-zero.",
+        ),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Bypass .cache.json hits and regenerate all discovered JDs.",
+        ),
+    ] = False,
+) -> None:
+    """Process all .txt/.md job descriptions in a directory with caching and fault isolation."""
+    if not jd_dir.exists():
+        console.print(f"[bold red]Batch failed:[/bold red] Directory not found: {jd_dir}")
+        raise typer.Exit(code=1)
+    if not jd_dir.is_dir():
+        console.print(f"[bold red]Batch failed:[/bold red] Path is not a directory: {jd_dir}")
+        raise typer.Exit(code=1)
+
+    jd_files = discover_jd_files(jd_dir)
+    if not jd_files:
+        console.print(
+            f"[bold red]Batch failed:[/bold red] No .txt or .md job description files found in "
+            f"[cyan]{jd_dir}[/cyan]."
+        )
+        raise typer.Exit(code=1)
+
+    validation = validate_profile_file(input_path)
+    if not validation.is_valid or validation.profile is None:
+        console.print(f"[bold red]Validation failed[/bold red] for [cyan]{input_path}[/cyan]:")
+        for err in validation.errors:
+            console.print(f"  [red]•[/red] {err}")
+        raise typer.Exit(code=1)
+    profile = validation.profile
+
+    if not template_path.exists() or not template_path.is_file():
+        console.print(
+            f"[bold red]Batch failed:[/bold red] Template file not found: {template_path}"
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        llm_provider = create_provider(provider_name=provider_name, model=model)
+    except LLMProviderError as exc:
+        console.print(f"[bold red]Batch failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    resolved_provider = _resolve_provider_name(llm_provider, provider_name)
+    resolved_model = llm_provider.model_name
+    cache_flags = CacheFlags(pdf=pdf, save_json=save_json, report=report)
+
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        console.print(
+            f"[bold red]Batch failed:[/bold red] Could not create output directory {output_dir}: "
+            f"{exc}"
+        )
+        raise typer.Exit(code=1) from exc
+
+    cache_path = output_dir / CACHE_FILENAME
+    manifest, cache_warning = load_cache_manifest(cache_path)
+    if cache_warning:
+        console.print(f"[bold yellow]Warning:[/bold yellow] {cache_warning}")
+
+    results: list[BatchItemResult] = []
+    seen_outputs: set[str] = set()
+
+    with Progress(
+        TextColumn("[bold blue]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        console=console,
+    ) as progress:
+        task_id = progress.add_task("Processing JDs", total=len(jd_files))
+
+        for jd_path in jd_files:
+            progress.update(task_id, description=f"Processing {jd_path.name}")
+            resolved_output = output_dir / f"{jd_path.stem}_Resume.docx"
+            collision_key = os.path.normcase(str(resolved_output.resolve()))
+
+            if collision_key in seen_outputs:
+                results.append(
+                    BatchItemResult(
+                        jd_filename=jd_path.name,
+                        status="FAILED",
+                        output_path=None,
+                        error=(
+                            f"Output path collision with another JD sharing stem '{jd_path.stem}'."
+                        ),
+                    )
+                )
+                progress.advance(task_id)
+                continue
+            seen_outputs.add(collision_key)
+
+            try:
+                cache_key = compute_cache_key(
+                    profile_path=input_path,
+                    jd_path=jd_path,
+                    template_path=template_path,
+                    provider=resolved_provider,
+                    model=resolved_model,
+                    flags=cache_flags,
+                )
+            except OSError as exc:
+                results.append(
+                    BatchItemResult(
+                        jd_filename=jd_path.name,
+                        status="FAILED",
+                        output_path=None,
+                        error=f"Could not read JD file: {exc}",
+                    )
+                )
+                progress.advance(task_id)
+                continue
+
+            cached = lookup_cache_hit(
+                manifest,
+                jd_filename=jd_path.name,
+                cache_key=cache_key,
+                output_dir=output_dir,
+                force=force,
+            )
+            if cached is not None:
+                cached_pages = cached.pdf_page_count
+                if pdf and strict and cached_pages is not None and cached_pages > 1:
+                    results.append(
+                        BatchItemResult(
+                            jd_filename=jd_path.name,
+                            status="FAILED",
+                            output_path=resolved_output,
+                            keyword_coverage_pct=cached.keyword_coverage_pct,
+                            pdf_page_count=cached_pages,
+                            pdf_strict_failed=True,
+                            error=f"PDF exceeds 1 page ({cached_pages} pages) under --strict.",
+                        )
+                    )
+                else:
+                    results.append(
+                        BatchItemResult(
+                            jd_filename=jd_path.name,
+                            status="SKIPPED",
+                            output_path=resolved_output,
+                            keyword_coverage_pct=cached.keyword_coverage_pct,
+                            pdf_page_count=cached_pages,
+                            pdf_warning=(pdf and cached_pages is not None and cached_pages > 1),
+                        )
+                    )
+                progress.advance(task_id)
+                continue
+
+            try:
+                pipeline_result = _execute_tailor_pipeline(
+                    profile=profile,
+                    jd_path=jd_path,
+                    llm_provider=llm_provider,
+                    template_path=template_path,
+                    output_path=resolved_output,
+                    save_json=save_json,
+                    pdf=pdf,
+                    report=report,
+                    strict=strict,
+                )
+            except (
+                TailoringError,
+                LLMProviderError,
+                RenderError,
+                PDFExportError,
+                VerificationError,
+                OSError,
+                UnicodeDecodeError,
+            ) as exc:
+                results.append(
+                    BatchItemResult(
+                        jd_filename=jd_path.name,
+                        status="FAILED",
+                        output_path=None,
+                        error=str(exc),
+                    )
+                )
+                progress.advance(task_id)
+                continue
+
+            coverage_pct = (
+                pipeline_result.verification.keyword_coverage.coverage_percent
+                if pipeline_result.verification.keyword_coverage is not None
+                else None
+            )
+            page_count = pipeline_result.pdf_page_count
+
+            if pipeline_result.verification.has_failures:
+                strict_failed = strict and page_count is not None and page_count > 1
+                results.append(
+                    BatchItemResult(
+                        jd_filename=jd_path.name,
+                        status="FAILED",
+                        output_path=pipeline_result.rendered_path,
+                        keyword_coverage_pct=coverage_pct,
+                        pdf_page_count=page_count,
+                        pdf_strict_failed=strict_failed,
+                        error=_summarize_verification_failures(pipeline_result.verification),
+                    )
+                )
+                progress.advance(task_id)
+                continue
+
+            manifest.entries[jd_path.name] = build_cache_entry(
+                jd_filename=jd_path.name,
+                cache_key=cache_key,
+                docx_path=pipeline_result.rendered_path,
+                output_dir=output_dir,
+                flags=cache_flags,
+                keyword_coverage_pct=coverage_pct,
+                pdf_page_count=page_count,
+            )
+            try:
+                save_cache_manifest(manifest, cache_path)
+            except OSError as exc:
+                manifest.entries.pop(jd_path.name, None)
+                results.append(
+                    BatchItemResult(
+                        jd_filename=jd_path.name,
+                        status="FAILED",
+                        output_path=pipeline_result.rendered_path,
+                        keyword_coverage_pct=coverage_pct,
+                        pdf_page_count=page_count,
+                        error=f"Could not write cache manifest {cache_path}: {exc}",
+                    )
+                )
+                progress.advance(task_id)
+                continue
+
+            results.append(
+                BatchItemResult(
+                    jd_filename=jd_path.name,
+                    status="DONE",
+                    output_path=pipeline_result.rendered_path,
+                    keyword_coverage_pct=coverage_pct,
+                    pdf_page_count=page_count,
+                    pdf_warning=(pdf and page_count is not None and page_count > 1),
+                )
+            )
+            progress.advance(task_id)
+
+    _print_batch_summary(results, pdf_enabled=pdf)
+
+    if any(item.status == "FAILED" for item in results):
         raise typer.Exit(code=1)
 
 

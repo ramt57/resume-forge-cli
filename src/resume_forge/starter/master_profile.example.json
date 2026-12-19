@@ -1,0 +1,188 @@
+{
+  "meta": {
+    "schema_version": "1.0",
+    "owner": "Alex Rivera",
+    "years_of_experience": 6,
+    "primary_focus": "Backend & Distributed Systems",
+    "primary_domain": "Cloud Platform Engineering",
+    "career_interests": [
+      "Platform Reliability",
+      "Developer Tooling",
+      "Data-Intensive Services"
+    ],
+    "secondary_strengths": [
+      "CI/CD Automation",
+      "Observability",
+      "Technical Mentorship"
+    ],
+    "description": "Anonymized starter master profile demonstrating the resume-forge input schema.",
+    "tailoring_rules": [
+      "Never invent experience, titles, dates, companies, degrees, links, or numeric metrics.",
+      "Select and reorder only verified bullets matching the target job description.",
+      "Keep resume formatting concise and single-column for ATS compatibility."
+    ],
+    "status": "ready"
+  },
+  "basics": {
+    "name": "Alex Rivera",
+    "location": "Austin, TX",
+    "email": "alex.rivera@example.com",
+    "phone": "+1-555-010-0199",
+    "linkedin": "https://www.linkedin.com/in/alex-rivera-example",
+    "github": "https://github.com/alex-rivera-example",
+    "languages_spoken": [
+      "English",
+      "Spanish"
+    ],
+    "target_titles": [
+      "Senior Backend Engineer",
+      "Platform Engineer"
+    ],
+    "google_play_dev": null
+  },
+  "summary_pool": {
+    "general": "Backend engineer with 6 years of experience designing fault-tolerant Python and Go services, automating cloud infrastructure, and improving API latency and reliability.",
+    "platform": "Platform engineer focused on developer productivity, Kubernetes operations, and observability pipelines across multi-region cloud environments."
+  },
+  "skills_pool": {
+    "languages": [
+      "Python",
+      "Go",
+      "SQL",
+      "Bash"
+    ],
+    "frameworks_and_libraries": [
+      "FastAPI",
+      "Pydantic",
+      "Typer",
+      "pytest"
+    ],
+    "cloud_and_infrastructure": [
+      "Kubernetes",
+      "Terraform",
+      "Docker",
+      "PostgreSQL",
+      "Redis"
+    ],
+    "observability_and_ci": [
+      "Prometheus",
+      "Grafana",
+      "OpenTelemetry",
+      "GitHub Actions"
+    ]
+  },
+  "experience_pool": [
+    {
+      "id": "exp-acme-2022",
+      "role": "Senior Software Engineer",
+      "company": "Acme Cloud Systems",
+      "company_context": "B2B observability and log-analytics SaaS platform",
+      "location": "Austin, TX (Remote)",
+      "dates": "2022-03 - Present",
+      "bullets": [
+        {
+          "id": "exp-acme-b1",
+          "tags": [
+            "python",
+            "performance",
+            "backend"
+          ],
+          "text": "Reduced event ingestion p95 latency by 38% by redesigning asynchronous batching workers in Python."
+        },
+        {
+          "id": "exp-acme-b2",
+          "tags": [
+            "kubernetes",
+            "reliability",
+            "platform"
+          ],
+          "text": "Automated blue-green Kubernetes deployments with Terraform and GitHub Actions, cutting rollback time from 25 minutes to under 2 minutes."
+        },
+        {
+          "id": "exp-acme-b3",
+          "tags": [
+            "observability",
+            "mentorship"
+          ],
+          "text": "Standardized OpenTelemetry tracing across 12 microservices and mentored 4 engineers on SLO alerting."
+        }
+      ]
+    },
+    {
+      "id": "exp-northstar-2019",
+      "role": "Software Engineer",
+      "company": "Northstar Data Labs",
+      "company_context": null,
+      "location": "Dallas, TX",
+      "dates": "2019-06 - 2022-02",
+      "bullets": [
+        {
+          "id": "exp-northstar-b1",
+          "tags": [
+            "api",
+            "postgresql",
+            "backend"
+          ],
+          "text": "Built REST and webhook integrations in FastAPI and PostgreSQL serving 140+ enterprise customer workspaces."
+        },
+        {
+          "id": "exp-northstar-b2",
+          "tags": [
+            "testing",
+            "quality"
+          ],
+          "text": "Expanded automated pytest integration coverage from 45% to 88%, reducing post-release regressions."
+        }
+      ]
+    }
+  ],
+  "projects_pool": [
+    {
+      "id": "proj-log-cli",
+      "name": "Structured Log CLI",
+      "type": "Open Source",
+      "include_by_default": true,
+      "link": "https://github.com/alex-rivera-example/structured-log-cli",
+      "tech_stack": [
+        "Python",
+        "Typer",
+        "Rich"
+      ],
+      "tags": [
+        "cli",
+        "observability",
+        "tooling"
+      ],
+      "summary": "Local-first terminal utility for filtering, schema-validating, and summarizing NDJSON application logs."
+    },
+    {
+      "id": "proj-tf-drift",
+      "name": "Terraform Drift Notifier",
+      "type": "Internal Tooling",
+      "include_by_default": false,
+      "link": null,
+      "tech_stack": [
+        "Go",
+        "Terraform",
+        "GitHub Actions"
+      ],
+      "tags": [
+        "terraform",
+        "platform"
+      ],
+      "summary": "Scheduled drift-detection workflow posting concise plan diffs to engineering channels."
+    }
+  ],
+  "education": [
+    {
+      "degree": "B.S. in Computer Science",
+      "institution": "State University of Technology",
+      "location": "Austin, TX",
+      "dates": "2015 - 2019",
+      "include_by_default": true
+    }
+  ],
+  "certifications": [
+    "Certified Kubernetes Administrator (CKA)"
+  ]
+}

@@ -21,6 +21,8 @@ DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 class GeminiProvider(LLMProvider):
     """Structured-output provider backed by the Google GenAI SDK."""
 
+    provider_name: str = "gemini"
+
     def __init__(
         self,
         api_key: str,

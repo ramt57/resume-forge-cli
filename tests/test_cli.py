@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -352,9 +353,7 @@ def test_cli_tailor_default_output_and_save_json_with_ats_template(
     assert validated.target_role == "Senior Backend Engineer"
 
 
-def test_cli_tailor_custom_output_with_multidot_save_json(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
+def test_cli_tailor_custom_output_with_multidot_save_json(tmp_path: Path, monkeypatch: Any) -> None:
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
     jd_file = tmp_path / "role.md"
@@ -387,9 +386,7 @@ def test_cli_tailor_custom_output_with_multidot_save_json(
     assert (tmp_path / "out" / "my.v2.json").exists()
 
 
-def test_cli_tailor_error_paths_exit_1_and_write_no_files(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
+def test_cli_tailor_error_paths_exit_1_and_write_no_files(tmp_path: Path, monkeypatch: Any) -> None:
     profile = tmp_path / "profile.json"
     profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
     jd_file = tmp_path / "jd.txt"
@@ -758,3 +755,621 @@ def test_cli_tailor_pdf_multipage_warns_by_default_and_fails_with_strict(
     assert res_strict.exit_code == 1
     assert "FAIL" in res_strict.output
     assert "exceeds 1-page target" in res_strict.output
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 tests: `init`, `batch`, and idempotent caching (100% offline)
+# ---------------------------------------------------------------------------
+
+
+def test_starter_fallback_files_match_repo_root_examples() -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    starter_dir = repo_root / "src" / "resume_forge" / "starter"
+    assert (starter_dir / "master_profile.example.json").read_bytes() == (
+        repo_root / "data" / "master_profile.example.json"
+    ).read_bytes()
+    assert (starter_dir / ".env.example").read_bytes() == (repo_root / ".env.example").read_bytes()
+
+
+def test_cli_init_empty_dir_uses_bundled_starter_and_prints_checklist(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["init"])
+
+    assert result.exit_code == 0, result.output
+    for dirname in ("data", "jds", "output", "templates"):
+        assert (tmp_path / dirname).is_dir()
+
+    repo_root = Path(__file__).resolve().parent.parent
+    assert (tmp_path / "data" / "master_profile.json").read_bytes() == (
+        repo_root / "data" / "master_profile.example.json"
+    ).read_bytes()
+    assert (tmp_path / ".env").read_bytes() == (repo_root / ".env.example").read_bytes()
+    assert "Next Steps" in result.output
+    assert "data/master_profile.json" in result.output
+    assert ".env" in result.output
+    assert "jds/" in result.output
+    assert "resume-forge batch" in result.output
+
+
+def test_cli_init_prefers_local_examples_skips_existing_and_force_overwrites(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "jds").mkdir()
+    (tmp_path / "output").mkdir()
+    (tmp_path / "templates").mkdir()
+
+    local_profile_example = tmp_path / "data" / "master_profile.example.json"
+    local_profile_example.write_text('{"local": "profile-example"}', encoding="utf-8")
+    local_env_example = tmp_path / ".env.example"
+    local_env_example.write_text("RESUME_FORGE_PROVIDER=gemini\n", encoding="utf-8")
+
+    # Partial existing state: master_profile.json exists, .env does not
+    profile_dest = tmp_path / "data" / "master_profile.json"
+    profile_dest.write_text('{"user": "existing-data"}', encoding="utf-8")
+    unrelated_jd = tmp_path / "jds" / "keep_me.txt"
+    unrelated_jd.write_text("Keep this JD", encoding="utf-8")
+
+    res_partial = runner.invoke(app, ["init"])
+    assert res_partial.exit_code == 0, res_partial.output
+    assert profile_dest.read_text(encoding="utf-8") == '{"user": "existing-data"}'
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "RESUME_FORGE_PROVIDER=gemini\n"
+    assert "Skipped existing" in res_partial.output
+
+    # Both exist -> neither overwritten without --force
+    (tmp_path / ".env").write_text("USER_SECRET=keep\n", encoding="utf-8")
+    res_skip = runner.invoke(app, ["init"])
+    assert res_skip.exit_code == 0, res_skip.output
+    assert profile_dest.read_text(encoding="utf-8") == '{"user": "existing-data"}'
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "USER_SECRET=keep\n"
+
+    # --force overwrites both starter targets while keeping unrelated files intact
+    res_force = runner.invoke(app, ["init", "--force"])
+    assert res_force.exit_code == 0, res_force.output
+    assert profile_dest.read_text(encoding="utf-8") == '{"local": "profile-example"}'
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "RESUME_FORGE_PROVIDER=gemini\n"
+    assert unrelated_jd.read_text(encoding="utf-8") == "Keep this JD"
+    assert "Overwrote" in res_force.output
+
+
+def test_cli_init_handles_missing_sources_and_oserror(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    # Missing both local and bundled starter files exits 1 cleanly
+    class _EmptyFiles:
+        def joinpath(self, name: str) -> Any:
+            return self
+
+        def is_file(self) -> bool:
+            return False
+
+    monkeypatch.setattr("resume_forge.cli.resources.files", lambda pkg: _EmptyFiles())
+    res_missing = runner.invoke(app, ["init"])
+    assert res_missing.exit_code == 1
+    assert "Starter file not found" in res_missing.output
+
+    # OSError during workspace creation prints clean error without traceback
+    def _boom(*, force: bool = False) -> Any:
+        raise PermissionError("read-only filesystem")
+
+    monkeypatch.setattr("resume_forge.cli.initialize_workspace", _boom)
+    res_perm = runner.invoke(app, ["init"])
+    assert res_perm.exit_code == 1
+    assert "Init failed:" in res_perm.output
+    assert "read-only filesystem" in res_perm.output
+    assert "Traceback" not in res_perm.output
+
+
+class _RecordingFakeProvider(LLMProvider):
+    def __init__(
+        self,
+        outcomes_by_jd: dict[str, Any] | list[Any],
+        *,
+        provider_name: str = "local",
+        model_name: str = "mock-batch-model",
+    ) -> None:
+        self._outcomes = outcomes_by_jd
+        self.provider_name = provider_name
+        self.model_name = model_name
+        self.calls: list[str] = []
+
+    def generate_structured(self, prompt: str, response_model: type[T]) -> T:
+        self.calls.append(prompt)
+        if isinstance(self._outcomes, list):
+            outcome = self._outcomes.pop(0) if self._outcomes else _sample_tailored_resume()
+        else:
+            outcome = next(
+                (val for marker, val in self._outcomes.items() if marker in prompt),
+                _sample_tailored_resume(),
+            )
+        if isinstance(outcome, Exception):
+            raise outcome
+        if isinstance(outcome, TailoredResume):
+            return outcome  # type: ignore[return-value]
+        return response_model.model_validate(outcome)
+
+
+def _setup_batch_workspace(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    profile = tmp_path / "data" / "master_profile.json"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+
+    jd_dir = tmp_path / "jds"
+    jd_dir.mkdir(parents=True, exist_ok=True)
+
+    template = _build_fixture_template(tmp_path / "templates" / "ats_classic.docx")
+    out_dir = tmp_path / "output"
+    return profile, jd_dir, template, out_dir
+
+
+def test_cli_batch_preflight_errors(tmp_path: Path, monkeypatch: Any) -> None:
+    profile, jd_dir, template, out_dir = _setup_batch_workspace(tmp_path)
+
+    # Missing directory
+    res_missing = runner.invoke(app, ["batch", str(tmp_path / "nope"), "-i", str(profile)])
+    assert res_missing.exit_code == 1
+    assert "Directory not found" in res_missing.output
+
+    # Regular file instead of directory
+    not_dir = tmp_path / "file.txt"
+    not_dir.write_text("hi", encoding="utf-8")
+    res_file = runner.invoke(app, ["batch", str(not_dir), "-i", str(profile)])
+    assert res_file.exit_code == 1
+    assert "not a directory" in res_file.output
+
+    # Empty directory (contains only ignored files and subdir)
+    (jd_dir / ".gitkeep").write_text("", encoding="utf-8")
+    (jd_dir / "notes.pdf").write_bytes(b"%PDF")
+    (jd_dir / "subdir").mkdir()
+    res_empty = runner.invoke(app, ["batch", str(jd_dir), "-i", str(profile)])
+    assert res_empty.exit_code == 1
+    assert "No .txt or .md" in res_empty.output
+
+    # Invalid profile
+    (jd_dir / "one.txt").write_text("Python role", encoding="utf-8")
+    bad_profile = tmp_path / "bad.json"
+    bad_profile.write_text("{", encoding="utf-8")
+    res_bad_prof = runner.invoke(
+        app, ["batch", str(jd_dir), "-i", str(bad_profile), "-t", str(template), "-o", str(out_dir)]
+    )
+    assert res_bad_prof.exit_code == 1
+    assert "Validation failed" in res_bad_prof.output
+
+    # Missing template
+    res_no_tpl = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(tmp_path / "missing.docx"),
+            "-o",
+            str(out_dir),
+        ],
+    )
+    assert res_no_tpl.exit_code == 1
+    assert "Template file not found" in res_no_tpl.output
+
+    # Invalid provider config
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: (_ for _ in ()).throw(
+            LLMConnectionError("bad provider")
+        ),
+    )
+    res_bad_prov = runner.invoke(
+        app, ["batch", str(jd_dir), "-i", str(profile), "-t", str(template), "-o", str(out_dir)]
+    )
+    assert res_bad_prov.exit_code == 1
+    assert "bad provider" in res_bad_prov.output
+
+
+def test_cli_batch_processes_sorted_jds_and_isolates_failures(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    profile, jd_dir, template, out_dir = _setup_batch_workspace(tmp_path)
+    (jd_dir / ".gitkeep").write_text("", encoding="utf-8")
+    (jd_dir / "ignore.csv").write_text("a,b", encoding="utf-8")
+    (jd_dir / "nested").mkdir()
+    (jd_dir / "nested" / "skip.txt").write_text("nested", encoding="utf-8")
+    (jd_dir / "c_third.MD").write_text("MARKER_C Senior Python backend role", encoding="utf-8")
+    (jd_dir / "a_first.txt").write_text("MARKER_A Python cloud role", encoding="utf-8")
+    (jd_dir / "b_fail.txt").write_text("MARKER_B Failing role", encoding="utf-8")
+
+    # Bad grounding on a fourth JD verifies post-render failure retains _report.md & omits cache
+    bad_grounded = _sample_tailored_resume().model_dump(mode="json")
+    bad_grounded["certifications"] = ["Invented Cert"]
+    (jd_dir / "d_grounding.txt").write_text("MARKER_D Grounding role", encoding="utf-8")
+
+    fake_provider = _RecordingFakeProvider(
+        {
+            "MARKER_A": _sample_tailored_resume(),
+            "MARKER_B": SchemaValidationError("bad model JSON"),
+            "MARKER_C": _sample_tailored_resume(),
+            "MARKER_D": TailoredResume.model_validate(bad_grounded),
+        }
+    )
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: fake_provider,
+    )
+
+    res = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--save-json",
+            "--pdf",
+        ],
+    )
+
+    assert res.exit_code == 1
+    assert "Batch Summary" in res.output
+    # Per-JD verification tables are suppressed during batch runs
+    assert "Quality Gate Summary" not in res.output
+
+    # Deterministic sorted order (MARKER_B retries once on SchemaValidationError)
+    ordered_markers = [
+        next(m for m in ("MARKER_A", "MARKER_B", "MARKER_C", "MARKER_D") if m in prompt)
+        for prompt in fake_provider.calls
+    ]
+    assert ordered_markers == ["MARKER_A", "MARKER_B", "MARKER_B", "MARKER_C", "MARKER_D"]
+
+    # Passing JDs created all artifacts
+    for stem in ("a_first", "c_third"):
+        assert (out_dir / f"{stem}_Resume.docx").is_file()
+        assert (out_dir / f"{stem}_Resume.json").is_file()
+        assert (out_dir / f"{stem}_Resume.pdf").is_file()
+        assert (out_dir / f"{stem}_Resume_report.md").is_file()
+
+    # Post-render grounding failure retained artifacts (including _report.md) for inspection
+    assert (out_dir / "d_grounding_Resume.docx").is_file()
+    assert (out_dir / "d_grounding_Resume_report.md").is_file()
+
+    # Cache manifest recorded ONLY the passing JDs
+    cache_data = json.loads((out_dir / ".cache.json").read_text(encoding="utf-8"))
+    assert sorted(cache_data["entries"].keys()) == ["a_first.txt", "c_third.MD"]
+    flat_output = " ".join(res.output.replace("│", " ").split())
+    assert "DONE" in flat_output
+    assert "FAILED" in flat_output
+    assert "bad model JSON" in flat_output
+    assert "Grounding failed" in flat_output
+
+
+def test_cli_batch_duplicate_stem_collision_and_multipage_pdf_modes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    profile, jd_dir, template, out_dir = _setup_batch_workspace(tmp_path)
+    (jd_dir / "role.md").write_text("MARKER_MD Python role", encoding="utf-8")
+    (jd_dir / "role.txt").write_text("MARKER_TXT Python role", encoding="utf-8")
+
+    long_data = _sample_tailored_resume().model_dump(mode="json")
+    long_data["experience"][0]["bullets"] = [
+        f"Scaled distributed backend pipeline #{i + 1}." for i in range(90)
+    ]
+    long_resume = TailoredResume.model_validate(long_data)
+
+    provider_a = _RecordingFakeProvider({"MARKER_MD": long_resume, "MARKER_TXT": long_resume})
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: provider_a,
+    )
+
+    res_coll = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--pdf",
+        ],
+    )
+    assert res_coll.exit_code == 1
+    assert "collision" in res_coll.output.lower()
+    assert "WARN" in res_coll.output
+    # Sorted order: role.md ran first, role.txt failed with collision
+    assert len(provider_a.calls) == 1
+    assert "MARKER_MD" in provider_a.calls[0]
+
+    # Remove colliding file; non-strict re-run skips cached multi-page PDF with exit 0
+    (jd_dir / "role.txt").unlink()
+    provider_b = _RecordingFakeProvider({})
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: provider_b,
+    )
+    res_skip_warn = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--pdf",
+        ],
+    )
+    assert res_skip_warn.exit_code == 0, res_skip_warn.output
+    assert "SKIPPED" in res_skip_warn.output
+    assert "WARN" in res_skip_warn.output
+    assert provider_b.calls == []
+
+    # Same cached multi-page PDF under --strict fails WITHOUT calling the LLM
+    res_strict_cached = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--pdf",
+            "--strict",
+        ],
+    )
+    assert res_strict_cached.exit_code == 1
+    assert "FAILED" in res_strict_cached.output
+    assert "STRICT" in res_strict_cached.output
+    assert provider_b.calls == []
+
+
+def test_cli_batch_cache_skip_speed_invalidation_force_and_corrupt_recovery(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    profile, jd_dir, template, out_dir = _setup_batch_workspace(tmp_path)
+    jd_a = jd_dir / "alpha.txt"
+    jd_b = jd_dir / "beta.md"
+    jd_a.write_text("MARKER_ALPHA Python backend", encoding="utf-8")
+    jd_b.write_text("MARKER_BETA Android Kotlin", encoding="utf-8")
+
+    state: dict[str, Any] = {"provider": _RecordingFakeProvider({})}
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: state["provider"],
+    )
+
+    # First run generates both JDs
+    res1 = runner.invoke(
+        app,
+        ["batch", str(jd_dir), "-i", str(profile), "-t", str(template), "-o", str(out_dir)],
+    )
+    assert res1.exit_code == 0, res1.output
+    assert len(state["provider"].calls) == 2
+
+    # Second run skips both JDs with zero LLM calls in under 1 second
+    # (also exercises C1: normalized output paths match across `output` vs `./output`)
+    monkeypatch.chdir(tmp_path)
+    state["provider"] = _RecordingFakeProvider({})
+    t0 = time.perf_counter()
+    res2 = runner.invoke(
+        app,
+        ["batch", "jds", "-i", "data/master_profile.json", "-t", str(template), "-o", "./output"],
+    )
+    elapsed = time.perf_counter() - t0
+    assert res2.exit_code == 0, res2.output
+    assert elapsed < 1.0
+    assert state["provider"].calls == []
+    assert res2.output.count("SKIPPED") == 2
+
+    # Mutating only beta.md invalidates only beta.md
+    jd_b.write_text("MARKER_BETA Android Jetpack Compose", encoding="utf-8")
+    state["provider"] = _RecordingFakeProvider({})
+    res3 = runner.invoke(
+        app,
+        ["batch", str(jd_dir), "-i", str(profile), "-t", str(template), "-o", str(out_dir)],
+    )
+    assert res3.exit_code == 0, res3.output
+    assert len(state["provider"].calls) == 1
+    assert "MARKER_BETA" in state["provider"].calls[0]
+
+    # Deleting an expected output file forces regeneration for alpha.txt only
+    (out_dir / "alpha_Resume_report.md").unlink()
+    state["provider"] = _RecordingFakeProvider({})
+    res4 = runner.invoke(
+        app,
+        ["batch", str(jd_dir), "-i", str(profile), "-t", str(template), "-o", str(out_dir)],
+    )
+    assert res4.exit_code == 0, res4.output
+    assert len(state["provider"].calls) == 1
+    assert "MARKER_ALPHA" in state["provider"].calls[0]
+
+    # Changing --model invalidates all JDs
+    state["provider"] = _RecordingFakeProvider({}, model_name="other-model")
+    res5 = runner.invoke(
+        app,
+        ["batch", str(jd_dir), "-i", str(profile), "-t", str(template), "-o", str(out_dir)],
+    )
+    assert res5.exit_code == 0, res5.output
+    assert len(state["provider"].calls) == 2
+
+    # Changing --no-report invalidates all JDs
+    state["provider"] = _RecordingFakeProvider({}, model_name="other-model")
+    res6 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+        ],
+    )
+    assert res6.exit_code == 0, res6.output
+    assert len(state["provider"].calls) == 2
+
+    # --force bypasses cache completely
+    state["provider"] = _RecordingFakeProvider({}, model_name="other-model")
+    res7 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+            "--force",
+        ],
+    )
+    assert res7.exit_code == 0, res7.output
+    assert len(state["provider"].calls) == 2
+
+    # Corrupt .cache.json warns and recovers cleanly
+    (out_dir / ".cache.json").write_text("{broken", encoding="utf-8")
+    state["provider"] = _RecordingFakeProvider({}, model_name="other-model")
+    res8 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+        ],
+    )
+    assert res8.exit_code == 0, res8.output
+    assert "Warning:" in res8.output
+    assert len(state["provider"].calls) == 2
+
+    # Mutating profile contents invalidates all JDs
+    updated_profile = _valid_payload()
+    updated_profile["summary_pool"]["general"] = "Updated backend engineer summary."
+    profile.write_text(json.dumps(updated_profile), encoding="utf-8")
+    state["provider"] = _RecordingFakeProvider({}, model_name="other-model")
+    res9 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+        ],
+    )
+    assert res9.exit_code == 0, res9.output
+    assert len(state["provider"].calls) == 2
+
+    # Mutating template file bytes invalidates all JDs
+    tpl_doc = Document(str(template))
+    tpl_doc.add_paragraph("")
+    tpl_doc.save(str(template))
+    state["provider"] = _RecordingFakeProvider({}, model_name="other-model")
+    res10 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+        ],
+    )
+    assert res10.exit_code == 0, res10.output
+    assert len(state["provider"].calls) == 2
+
+    # Switching provider invalidates all JDs
+    state["provider"] = _RecordingFakeProvider({}, provider_name="gemini", model_name="other-model")
+    res11 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+        ],
+    )
+    assert res11.exit_code == 0, res11.output
+    assert len(state["provider"].calls) == 2
+
+    # Enabling --pdf invalidates all JDs and creates PDFs
+    state["provider"] = _RecordingFakeProvider({}, provider_name="gemini", model_name="other-model")
+    res12 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+            "--pdf",
+        ],
+    )
+    assert res12.exit_code == 0, res12.output
+    assert len(state["provider"].calls) == 2
+    assert (out_dir / "alpha_Resume.pdf").is_file()
+    assert (out_dir / "beta_Resume.pdf").is_file()
+
+    # Enabling --save-json invalidates all JDs and creates JSONs
+    state["provider"] = _RecordingFakeProvider({}, provider_name="gemini", model_name="other-model")
+    res13 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_dir),
+            "--no-report",
+            "--pdf",
+            "--save-json",
+        ],
+    )
+    assert res13.exit_code == 0, res13.output
+    assert len(state["provider"].calls) == 2
+    assert (out_dir / "alpha_Resume.json").is_file()
+    assert (out_dir / "beta_Resume.json").is_file()
