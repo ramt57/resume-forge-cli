@@ -317,10 +317,10 @@ def load_resume_input(path: Path) -> tuple[TailoredResume, SourceKind]:
     return resume, "tailored_resume"
 
 
-def find_unrendered_markers(doc_bytes: bytes) -> list[str]:
-    """Scan rendered DOCX XML parts for any leftover Jinja2 template markers."""
-    markers: list[str] = []
-    seen: set[str] = set()
+def find_unrendered_marker_locations(doc_bytes: bytes) -> list[tuple[str, str]]:
+    """Scan rendered DOCX XML parts and return unique (part_name, marker_token) pairs."""
+    occurrences: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
 
     try:
         archive_ctx = zipfile.ZipFile(BytesIO(doc_bytes))
@@ -342,10 +342,22 @@ def find_unrendered_markers(doc_bytes: bytes) -> list[str]:
                     continue
                 for match in _UNRENDERED_MARKER_PATTERN.finditer(text):
                     token = match.group(0)
-                    if token not in seen:
-                        seen.add(token)
-                        markers.append(token)
+                    key = (name, token)
+                    if key not in seen:
+                        seen.add(key)
+                        occurrences.append(key)
 
+    return occurrences
+
+
+def find_unrendered_markers(doc_bytes: bytes) -> list[str]:
+    """Scan rendered DOCX XML parts for any leftover Jinja2 template markers."""
+    markers: list[str] = []
+    seen: set[str] = set()
+    for _, token in find_unrendered_marker_locations(doc_bytes):
+        if token not in seen:
+            seen.add(token)
+            markers.append(token)
     return markers
 
 

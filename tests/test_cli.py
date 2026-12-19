@@ -491,3 +491,270 @@ def test_cli_tailor_error_paths_exit_1_and_write_no_files(
     assert "2 attempts" in normalized_output
     assert not out_docx.exists()
     assert not out_json.exists()
+
+
+def test_cli_tailor_writes_report_and_pdf_and_supports_no_report(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    ats_template = repo_root / "templates" / "ats_classic.docx"
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+    jd_file = tmp_path / "backend_jd.txt"
+    jd_file.write_text("Seeking a Senior Backend Engineer skilled in Python and Docker.", "utf-8")
+    out_docx = tmp_path / "out" / "alex.v2.resume.docx"
+
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: _FakeCLIProvider([_sample_tailored_resume()]),
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(ats_template),
+            "-o",
+            str(out_docx),
+            "--save-json",
+            "--pdf",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    report_file = tmp_path / "out" / "alex.v2.resume_report.md"
+    pdf_file = tmp_path / "out" / "alex.v2.resume.pdf"
+    assert report_file.exists()
+    assert pdf_file.exists()
+    assert "Quality Gate Summary" in result.output
+    report_text = report_file.read_text(encoding="utf-8")
+    assert "Python" in report_text
+    assert "Docker" in report_text
+
+    # --no-report suppresses report creation while keeping summary table
+    out_no_rep = tmp_path / "out_norep" / "resume.docx"
+    res_no_rep = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(ats_template),
+            "-o",
+            str(out_no_rep),
+            "--no-report",
+        ],
+    )
+    assert res_no_rep.exit_code == 0, res_no_rep.output
+    assert "Quality Gate Summary" in res_no_rep.output
+    assert not (tmp_path / "out_norep" / "resume_report.md").exists()
+
+
+def test_cli_tailor_grounding_failure_exits_1_and_writes_report(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+    jd_file = tmp_path / "jd.txt"
+    jd_file.write_text("Python backend role.", encoding="utf-8")
+    template = _build_fixture_template(tmp_path / "tpl.docx")
+    out_docx = tmp_path / "out" / "grounded_fail.docx"
+
+    altered = _sample_tailored_resume().model_dump(mode="json")
+    altered["experience"][0]["dates"] = "2018 - 2020"
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: _FakeCLIProvider(
+            [TailoredResume.model_validate(altered)]
+        ),
+    )
+
+    result = runner.invoke(
+        app,
+        ["tailor", str(jd_file), "-i", str(profile), "-t", str(template), "-o", str(out_docx)],
+    )
+
+    assert result.exit_code == 1
+    assert "experience[0].dates" in result.output
+    report_file = tmp_path / "out" / "grounded_fail_report.md"
+    assert report_file.exists()
+    assert "experience[0].dates" in report_file.read_text(encoding="utf-8")
+
+
+def test_cli_verify_json_sibling_docx_jd_and_pdf_strict(tmp_path: Path) -> None:
+    from resume_forge.pdf import render_resume_pdf
+
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+    jd_file = tmp_path / "jd.txt"
+    jd_file.write_text("Looking for Python and Kubernetes experience.", encoding="utf-8")
+
+    resume = _sample_tailored_resume()
+    resume_json = tmp_path / "candidate.json"
+    resume_json.write_text(resume.model_dump_json(indent=2), encoding="utf-8")
+
+    # Clean sibling DOCX
+    clean_docx = tmp_path / "candidate.docx"
+    doc = Document()
+    doc.add_paragraph("Alex Rivera")
+    doc.save(str(clean_docx))
+
+    # 1-page PDF passes
+    one_page_pdf = render_resume_pdf(resume, tmp_path / "one.pdf").output_path
+    res_ok = runner.invoke(
+        app,
+        [
+            "verify",
+            str(resume_json),
+            "--profile",
+            str(profile),
+            "--jd",
+            str(jd_file),
+            "--pdf",
+            str(one_page_pdf),
+            "--report",
+        ],
+    )
+    assert res_ok.exit_code == 0, res_ok.output
+    assert (tmp_path / "candidate_report.md").exists()
+    assert "PASS" in res_ok.output
+
+    # Multi-page PDF warns (exit 0) by default and fails (exit 1) under --strict
+    long_data = resume.model_dump(mode="json")
+    long_data["experience"][0]["bullets"] = [f"Bullet {i}" for i in range(90)]
+    long_pdf = render_resume_pdf(
+        TailoredResume.model_validate(long_data), tmp_path / "two.pdf"
+    ).output_path
+
+    res_warn = runner.invoke(
+        app,
+        ["verify", str(resume_json), "-i", str(profile), "--pdf", str(long_pdf)],
+    )
+    assert res_warn.exit_code == 0, res_warn.output
+    assert "WARN" in res_warn.output
+
+    res_strict = runner.invoke(
+        app,
+        ["verify", str(resume_json), "-i", str(profile), "--pdf", str(long_pdf), "--strict"],
+    )
+    assert res_strict.exit_code == 1
+    assert "FAIL" in res_strict.output
+
+    # Dirty sibling DOCX causes failure when verifying JSON
+    dirty_doc = Document()
+    dirty_doc.add_paragraph("Unrendered {{ leftover }} tag")
+    dirty_doc.save(str(clean_docx))
+    res_dirty = runner.invoke(app, ["verify", str(resume_json), "-i", str(profile)])
+    assert res_dirty.exit_code == 1
+    assert "{{ leftover }}" in res_dirty.output
+
+
+def test_cli_verify_grounding_failure_and_standalone_docx(tmp_path: Path) -> None:
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+
+    # Grounding failure on JSON exits 1
+    bad = _sample_tailored_resume().model_dump(mode="json")
+    bad["certifications"] = ["Fake Cert"]
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text(json.dumps(bad), encoding="utf-8")
+    res_bad = runner.invoke(app, ["verify", str(bad_json), "-i", str(profile)])
+    assert res_bad.exit_code == 1
+    assert "certifications[0]" in res_bad.output
+
+    # Standalone clean DOCX skips grounding & does NOT fail even under --strict
+    standalone_docx = tmp_path / "only.docx"
+    clean_doc = Document()
+    clean_doc.add_paragraph("Clean Resume")
+    clean_doc.save(str(standalone_docx))
+    res_standalone = runner.invoke(app, ["verify", str(standalone_docx), "--strict"])
+    assert res_standalone.exit_code == 0, res_standalone.output
+    assert "SKIP" in res_standalone.output
+
+    # Standalone dirty DOCX exits 1
+    dirty_docx = tmp_path / "dirty.docx"
+    dirty_doc = Document()
+    dirty_doc.sections[0].footer.paragraphs[0].text = "Bad {% endif %}"
+    dirty_doc.save(str(dirty_docx))
+    res_dirty_docx = runner.invoke(app, ["verify", str(dirty_docx)])
+    assert res_dirty_docx.exit_code == 1
+    assert "footer" in res_dirty_docx.output
+
+    # MasterProfile JSON passed to verify is rejected cleanly
+    res_master = runner.invoke(app, ["verify", str(profile), "-i", str(profile)])
+    assert res_master.exit_code == 1
+    assert "MasterProfile" in res_master.output
+
+    # Unsupported extension exits 1
+    bad_ext = tmp_path / "notes.txt"
+    bad_ext.write_text("hi", encoding="utf-8")
+    res_ext = runner.invoke(app, ["verify", str(bad_ext)])
+    assert res_ext.exit_code == 1
+    assert "Unsupported file extension" in res_ext.output
+
+
+def test_cli_tailor_pdf_multipage_warns_by_default_and_fails_with_strict(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    profile = tmp_path / "profile.json"
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+    jd_file = tmp_path / "jd.txt"
+    jd_file.write_text("Seeking a Senior Backend Engineer with Python experience.", "utf-8")
+    template = _build_fixture_template(tmp_path / "tpl.docx")
+
+    long_resume = _sample_tailored_resume().model_dump(mode="json")
+    long_resume["experience"][0]["bullets"] = [
+        f"Delivered scalable backend improvement #{i + 1}." for i in range(90)
+    ]
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: _FakeCLIProvider(
+            [TailoredResume.model_validate(long_resume)]
+        ),
+    )
+
+    out_warn = tmp_path / "out_warn" / "long.docx"
+    res_warn = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_warn),
+            "--pdf",
+        ],
+    )
+    assert res_warn.exit_code == 0, res_warn.output
+    assert "WARN" in res_warn.output
+    assert "exceeds 1-page target" in res_warn.output
+    assert (tmp_path / "out_warn" / "long.pdf").exists()
+
+    out_strict = tmp_path / "out_strict" / "long.docx"
+    res_strict = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(template),
+            "-o",
+            str(out_strict),
+            "--pdf",
+            "--strict",
+        ],
+    )
+    assert res_strict.exit_code == 1
+    assert "FAIL" in res_strict.output
+    assert "exceeds 1-page target" in res_strict.output
