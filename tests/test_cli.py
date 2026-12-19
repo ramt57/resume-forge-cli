@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from docx import Document
 from typer.testing import CliRunner
 
@@ -1373,3 +1374,204 @@ def test_cli_batch_cache_skip_speed_invalidation_force_and_corrupt_recovery(
     assert len(state["provider"].calls) == 2
     assert (out_dir / "alpha_Resume.json").is_file()
     assert (out_dir / "beta_Resume.json").is_file()
+
+
+def test_render_modern_template_passes_verify(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    example_profile = repo_root / "data" / "master_profile.example.json"
+    modern_template = repo_root / "templates" / "ats_modern.docx"
+    out_docx = tmp_path / "example_modern.docx"
+
+    render_res = runner.invoke(
+        app,
+        [
+            "render",
+            "--input",
+            str(example_profile),
+            "--template",
+            str(modern_template),
+            "--output",
+            str(out_docx),
+        ],
+    )
+    assert render_res.exit_code == 0, render_res.output
+    assert out_docx.is_file()
+
+    verify_res = runner.invoke(
+        app,
+        ["verify", str(out_docx), "--profile", str(example_profile)],
+    )
+    assert verify_res.exit_code == 0, verify_res.output
+
+
+def test_tailor_and_batch_pdf_style_validation_and_cache_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    modern_template = repo_root / "templates" / "ats_modern.docx"
+
+    profile = tmp_path / "data" / "master_profile.json"
+    jd_dir = tmp_path / "jds"
+    out_dir = tmp_path / "output"
+    profile.parent.mkdir(parents=True)
+    jd_dir.mkdir(parents=True)
+    profile.write_text(json.dumps(_valid_payload()), encoding="utf-8")
+    jd_file = jd_dir / "backend.txt"
+    jd_file.write_text("Seeking Python backend engineer with FastAPI experience.", encoding="utf-8")
+
+    # Invalid --style fails early before create_provider is called
+    def _fail_if_called(provider_name: str | None = None, model: str | None = None) -> object:
+        raise AssertionError("create_provider should not be called for invalid --style")
+
+    monkeypatch.setattr("resume_forge.cli.create_provider", _fail_if_called)
+
+    bad_tailor = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(modern_template),
+            "--pdf",
+            "--style",
+            "fancy",
+        ],
+    )
+    assert bad_tailor.exit_code == 1
+    assert "Invalid PDF style" in bad_tailor.output
+
+    bad_batch = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(modern_template),
+            "-o",
+            str(out_dir),
+            "--pdf",
+            "--style",
+            "fancy",
+        ],
+    )
+    assert bad_batch.exit_code == 1
+    assert "Invalid PDF style" in bad_batch.output
+
+    # Valid --style classic vs modern on tailor yields distinct PDF bytes
+    state = {"provider": _RecordingFakeProvider({})}
+    monkeypatch.setattr(
+        "resume_forge.cli.create_provider",
+        lambda provider_name=None, model=None: state["provider"],
+    )
+
+    classic_docx = out_dir / "single_classic.docx"
+    modern_docx = out_dir / "single_modern.docx"
+    res_classic = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(modern_template),
+            "-o",
+            str(classic_docx),
+            "--pdf",
+            "--style",
+            "classic",
+            "--no-report",
+        ],
+    )
+    res_modern = runner.invoke(
+        app,
+        [
+            "tailor",
+            str(jd_file),
+            "-i",
+            str(profile),
+            "-t",
+            str(modern_template),
+            "-o",
+            str(modern_docx),
+            "--pdf",
+            "--style",
+            "modern",
+            "--no-report",
+        ],
+    )
+    assert res_classic.exit_code == 0, res_classic.output
+    assert res_modern.exit_code == 0, res_modern.output
+    assert classic_docx.with_suffix(".pdf").read_bytes() != modern_docx.with_suffix(
+        ".pdf"
+    ).read_bytes()
+
+    # Batch cache invalidates when --pdf is enabled and --style switches classic -> modern
+    batch_out = tmp_path / "batch_out"
+    state["provider"] = _RecordingFakeProvider({})
+    b1 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(modern_template),
+            "-o",
+            str(batch_out),
+            "--pdf",
+            "--style",
+            "classic",
+            "--no-report",
+        ],
+    )
+    assert b1.exit_code == 0, b1.output
+    assert len(state["provider"].calls) == 1
+
+    state["provider"] = _RecordingFakeProvider({})
+    b2 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(modern_template),
+            "-o",
+            str(batch_out),
+            "--pdf",
+            "--style",
+            "modern",
+            "--no-report",
+        ],
+    )
+    assert b2.exit_code == 0, b2.output
+    assert len(state["provider"].calls) == 1
+
+    state["provider"] = _RecordingFakeProvider({})
+    b3 = runner.invoke(
+        app,
+        [
+            "batch",
+            str(jd_dir),
+            "-i",
+            str(profile),
+            "-t",
+            str(modern_template),
+            "-o",
+            str(batch_out),
+            "--pdf",
+            "--style",
+            "modern",
+            "--no-report",
+        ],
+    )
+    assert b3.exit_code == 0, b3.output
+    assert state["provider"].calls == []
+    assert "SKIPPED" in b3.output

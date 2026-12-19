@@ -26,7 +26,13 @@ from resume_forge.cache import (
     save_cache_manifest,
 )
 from resume_forge.llm import LLMProvider, LLMProviderError, create_provider
-from resume_forge.pdf import PDFExportError, count_pdf_pages, render_resume_pdf
+from resume_forge.pdf import (
+    PDFExportError,
+    PDFStyle,
+    count_pdf_pages,
+    normalize_pdf_style,
+    render_resume_pdf,
+)
 from resume_forge.renderer import RenderError, load_resume_input, render_resume
 from resume_forge.schema import MasterProfile, TailoredResume
 from resume_forge.tailor import TailoringError, load_job_description, tailor_resume
@@ -349,6 +355,7 @@ def _execute_tailor_pipeline(
     pdf: bool,
     report: bool,
     strict: bool,
+    pdf_style: PDFStyle = "classic",
 ) -> TailorPipelineResult:
     """Run tailor -> render -> optional json/pdf -> verify -> optional report without printing."""
     jd_text = load_job_description(jd_path)
@@ -363,7 +370,7 @@ def _execute_tailor_pipeline(
     pdf_path: Path | None = None
     pdf_page_count: int | None = None
     if pdf:
-        pdf_result = render_resume_pdf(tailored, output_path.with_suffix(".pdf"))
+        pdf_result = render_resume_pdf(tailored, output_path.with_suffix(".pdf"), style=pdf_style)
         pdf_path = pdf_result.output_path
         pdf_page_count = pdf_result.page_count
 
@@ -625,6 +632,13 @@ def tailor(
             help="Also render an ATS-safe .pdf directly in pure Python and check page count.",
         ),
     ] = False,
+    style: Annotated[
+        str,
+        typer.Option(
+            "--style",
+            help="PDF visual style ('classic' or 'modern').",
+        ),
+    ] = "classic",
     report: Annotated[
         bool,
         typer.Option(
@@ -641,6 +655,12 @@ def tailor(
     ] = False,
 ) -> None:
     """Tailor a MasterProfile to a Job Description via a pluggable LLM and render a .docx."""
+    try:
+        resolved_style = normalize_pdf_style(style)
+    except PDFExportError as exc:
+        console.print(f"[bold red]Tailor failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
     profile = _require_valid_profile(input_path)
     resolved_output = output_path or (DEFAULT_OUTPUT_DIR / f"{jd_path.stem}_Resume.docx")
 
@@ -656,6 +676,7 @@ def tailor(
             pdf=pdf,
             report=report,
             strict=strict,
+            pdf_style=resolved_style,
         )
     except (TailoringError, LLMProviderError, RenderError) as exc:
         console.print(f"[bold red]Tailor failed:[/bold red] {exc}")
@@ -741,6 +762,13 @@ def batch(
             help="Also render an ATS-safe .pdf directly in pure Python and check page count.",
         ),
     ] = False,
+    style: Annotated[
+        str,
+        typer.Option(
+            "--style",
+            help="PDF visual style ('classic' or 'modern').",
+        ),
+    ] = "classic",
     save_json: Annotated[
         bool,
         typer.Option(
@@ -771,6 +799,12 @@ def batch(
     ] = False,
 ) -> None:
     """Process all .txt/.md job descriptions in a directory with caching and fault isolation."""
+    try:
+        resolved_style = normalize_pdf_style(style)
+    except PDFExportError as exc:
+        console.print(f"[bold red]Batch failed:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
     if not jd_dir.exists():
         console.print(f"[bold red]Batch failed:[/bold red] Directory not found: {jd_dir}")
         raise typer.Exit(code=1)
@@ -808,7 +842,12 @@ def batch(
 
     resolved_provider = _resolve_provider_name(llm_provider, provider_name)
     resolved_model = llm_provider.model_name
-    cache_flags = CacheFlags(pdf=pdf, save_json=save_json, report=report)
+    cache_flags = CacheFlags(
+        pdf=pdf,
+        save_json=save_json,
+        report=report,
+        pdf_style=resolved_style,
+    )
 
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -923,6 +962,7 @@ def batch(
                     pdf=pdf,
                     report=report,
                     strict=strict,
+                    pdf_style=resolved_style,
                 )
             except (
                 TailoringError,

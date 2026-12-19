@@ -24,6 +24,7 @@ class CacheFlags:
     pdf: bool = False
     save_json: bool = False
     report: bool = True
+    pdf_style: str = "classic"
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,14 @@ def compute_cache_key(
     flags: CacheFlags,
 ) -> str:
     """Compute a deterministic SHA-256 cache key for a single JD build."""
+    flag_payload: dict[str, Any] = {
+        "pdf": bool(flags.pdf),
+        "save_json": bool(flags.save_json),
+        "report": bool(flags.report),
+    }
+    if flags.pdf:
+        flag_payload["pdf_style"] = flags.pdf_style.strip().lower()
+
     payload: dict[str, Any] = {
         "cache_schema_version": CACHE_SCHEMA_VERSION,
         "profile_sha256": sha256_file(profile_path),
@@ -90,11 +99,7 @@ def compute_cache_key(
         "template_sha256": sha256_file(template_path),
         "provider": provider.strip().lower(),
         "model": model.strip(),
-        "flags": {
-            "pdf": bool(flags.pdf),
-            "save_json": bool(flags.save_json),
-            "report": bool(flags.report),
-        },
+        "flags": flag_payload,
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()

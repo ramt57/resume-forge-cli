@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --dev --frozen
+
+      - name: Run ruff lint
+        run: uv run ruff check .
+
+      - name: Run pytest suite
+        run: uv run pytest
+
+      - name: Generate ATS-safe DOCX templates
+        run: uv run python templates/build_templates.py
+
+      - name: Smoke-test classic example render
+        run: >-
+          uv run resume-forge render
+          --input data/master_profile.example.json
+          --template templates/ats_classic.docx
+          --output /tmp/example_classic.docx
+
+      - name: Smoke-test modern example render
+        run: >-
+          uv run resume-forge render
+          --input data/master_profile.example.json
+          --template templates/ats_modern.docx
+          --output /tmp/example_modern.docx

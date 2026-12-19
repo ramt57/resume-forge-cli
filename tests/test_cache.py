@@ -284,3 +284,54 @@ def test_load_cache_manifest_recovers_from_missing_and_corrupt_files(tmp_path: P
         assert recovered.version == CACHE_SCHEMA_VERSION
         assert recovered.entries == {}
         assert warn is not None
+
+
+def test_compute_cache_key_pdf_style_only_applies_when_pdf_enabled(tmp_path: Path) -> None:
+    profile, jd, template = _seed_inputs(tmp_path)
+
+    # When pdf=False, pdf_style does not affect cache key.
+    no_pdf_classic = compute_cache_key(
+        profile_path=profile,
+        jd_path=jd,
+        template_path=template,
+        provider="local",
+        model="model-a",
+        flags=CacheFlags(pdf=False, save_json=False, report=True, pdf_style="classic"),
+    )
+    no_pdf_modern = compute_cache_key(
+        profile_path=profile,
+        jd_path=jd,
+        template_path=template,
+        provider="local",
+        model="model-a",
+        flags=CacheFlags(pdf=False, save_json=False, report=True, pdf_style="modern"),
+    )
+    assert no_pdf_classic == no_pdf_modern
+
+    # When pdf=True, pdf_style differentiates keys and normalizes case/whitespace.
+    pdf_classic = compute_cache_key(
+        profile_path=profile,
+        jd_path=jd,
+        template_path=template,
+        provider="local",
+        model="model-a",
+        flags=CacheFlags(pdf=True, save_json=False, report=True, pdf_style="classic"),
+    )
+    pdf_modern = compute_cache_key(
+        profile_path=profile,
+        jd_path=jd,
+        template_path=template,
+        provider="local",
+        model="model-a",
+        flags=CacheFlags(pdf=True, save_json=False, report=True, pdf_style="modern"),
+    )
+    pdf_modern_padded = compute_cache_key(
+        profile_path=profile,
+        jd_path=jd,
+        template_path=template,
+        provider="local",
+        model="model-a",
+        flags=CacheFlags(pdf=True, save_json=False, report=True, pdf_style="  MODERN  "),
+    )
+    assert pdf_classic != pdf_modern
+    assert pdf_modern == pdf_modern_padded

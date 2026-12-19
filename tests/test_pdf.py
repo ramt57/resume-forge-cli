@@ -149,3 +149,46 @@ def test_pdf_error_handling_for_invalid_paths_and_corrupt_files(tmp_path: Path) 
     corrupt.write_bytes(b"NOT_A_PDF")
     with pytest.raises(PDFExportError, match="Could not read PDF"):
         count_pdf_pages(corrupt)
+
+
+def test_render_resume_pdf_modern_style_left_aligned_deterministic_and_validated(
+    tmp_path: Path,
+) -> None:
+    resume = TailoredResume.model_validate(_sample_resume_dict(bullet_count=3))
+    classic_pdf = tmp_path / "classic.pdf"
+    modern_pdf_a = tmp_path / "modern_a.pdf"
+    modern_pdf_b = tmp_path / "modern_b.pdf"
+
+    classic_res = render_resume_pdf(resume, classic_pdf, style="classic")
+    modern_res_a = render_resume_pdf(resume, modern_pdf_a, style="modern")
+    render_resume_pdf(resume, modern_pdf_b, style="  MODERN  ")  # type: ignore[arg-type]
+
+    assert classic_res.page_count == 1
+    assert modern_res_a.page_count == 1
+    assert modern_pdf_a.read_bytes() == modern_pdf_b.read_bytes()
+    assert modern_pdf_a.read_bytes() != classic_pdf.read_bytes()
+
+    modern_reader = PdfReader(str(modern_pdf_a))
+    text = modern_reader.pages[0].extract_text() or ""
+    assert "Alex Rivera" in text
+    assert "AT&T Cloud" in text
+    assert "<20ms" in text
+    assert "LogForge & Trace" in text
+
+    # Compare horizontal anchor of name text: modern is left-aligned (~36 pt), classic is centered.
+    def _name_x(pdf_path: Path) -> float:
+        captured: list[float] = []
+
+        def visitor(text_chunk: str, _cm: object, tm: list[float], _fd: object, _fs: float) -> None:
+            if "Alex Rivera" in text_chunk:
+                captured.append(float(tm[4]))
+
+        PdfReader(str(pdf_path)).pages[0].extract_text(visitor_text=visitor)
+        assert captured, f"Could not locate name coordinates in {pdf_path}"
+        return captured[0]
+
+    assert _name_x(modern_pdf_a) < 60.0
+    assert _name_x(classic_pdf) > 200.0
+
+    with pytest.raises(PDFExportError, match="classic, modern"):
+        render_resume_pdf(resume, tmp_path / "invalid.pdf", style="fancy")  # type: ignore[arg-type]
