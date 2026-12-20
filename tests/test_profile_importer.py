@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,7 +210,11 @@ def test_cli_import_profile_saves_valid_master_profile_and_prints_summary(
     assert saved.basics.name == "Alex Rivera"
     assert saved.meta is None
     assert saved.summary_pool == {}
-    assert str(out_path) in result.output or "master_profile.json" in result.output
+    compact_output = re.sub(r"[│╭╮╰╯─\s]+", "", result.output)
+    assert (
+        re.sub(r"\s+", "", str(out_path)) in compact_output
+        or "master_profile.json" in compact_output
+    )
     assert "resume-forge validate" in result.output
 
 
