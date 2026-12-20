@@ -58,3 +58,7 @@ extend-exclude = [".specify"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+# Colab `# @param [...]` dropdown metadata must stay on a single line.
+"resume_forge_colab.ipynb" = ["E501"]

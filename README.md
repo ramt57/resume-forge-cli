@@ -8,6 +8,10 @@
 
 Local-first, offline-capable CLI that tailors ATS-safe `.docx` resumes from a single `master_profile.json` using deterministic Jinja2 / `docxtpl` rendering.
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/ramt57/resume-forge-cli/blob/main/resume_forge_colab.ipynb)
+
+> **No local setup?** Non-technical users can run `resume-forge` directly in the browser via Google Colab (`resume_forge_colab.ipynb`) using Colab Secrets for API keys, optional Google Drive persistence, single/batch tailoring, and `.zip` output downloads.
+
 ## Install
 
 <details>
