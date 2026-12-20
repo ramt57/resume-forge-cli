@@ -94,6 +94,9 @@ resume-forge batch jds --template templates/ats_modern.docx
 
 # 8. verify — check generated .docx for broken or leftover Jinja tags
 resume-forge verify output/role.docx --profile data/master_profile.json
+
+# Check installed version
+resume-forge --version
 ```
 
 ### Creating `data/master_profile.json`

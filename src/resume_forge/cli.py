@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import os
 from collections.abc import Sequence
@@ -17,6 +18,7 @@ from rich.panel import Panel
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
+from resume_forge import __version__
 from resume_forge.cache import (
     CACHE_FILENAME,
     CacheFlags,
@@ -282,8 +284,32 @@ def _load_tailored_json(path: Path) -> TailoredResume:
         raise VerificationError(f"Invalid TailoredResume in {path}:\n{details}") from exc
 
 
+def _get_version() -> str:
+    try:
+        return importlib.metadata.version("resume-forge")
+    except importlib.metadata.PackageNotFoundError:
+        return __version__
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"resume-forge {_get_version()}")
+        raise typer.Exit()
+
+
 @app.callback()
-def main() -> None:
+def main(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            "-V",
+            callback=_version_callback,
+            is_eager=True,
+            help="Show the version and exit.",
+        ),
+    ] = False,
+) -> None:
     """Local-first ATS-safe resume CLI."""
 
 

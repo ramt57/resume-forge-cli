@@ -2146,3 +2146,33 @@ def test_cli_keywords_flag_on_verify_tailor_and_batch(
     )
     assert ok_batch.exit_code == 0, ok_batch.output
     assert "Wound Care" in (batch_out / "rn_role_Resume_report.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_cli_version_flag(flag: str) -> None:
+    result = runner.invoke(app, [flag])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "resume-forge 0.2.0"
+
+
+def test_cli_version_fallback_without_metadata(monkeypatch: Any) -> None:
+    import importlib.metadata
+
+    def _raise_not_found(name: str) -> str:
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", _raise_not_found)
+
+    result = runner.invoke(app, ["--version"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "resume-forge 0.2.0"
+
+
+def test_cli_help_lists_version_option() -> None:
+    result = runner.invoke(app, ["--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "--version" in result.output
+    assert "-V" in result.output
