@@ -71,6 +71,7 @@ DEFAULT_ENV_PATH = Path(".env")
 EXAMPLE_ENV_PATH = Path(".env.example")
 DEFAULT_JDS_DIR = Path("jds")
 DEFAULT_TEMPLATE_PATH = Path("templates/ats_classic.docx")
+DEFAULT_MODERN_TEMPLATE_PATH = Path("templates/ats_modern.docx")
 DEFAULT_OUTPUT_PATH = Path("output/resume.docx")
 DEFAULT_OUTPUT_DIR = Path("output")
 WORKSPACE_DIRS: tuple[Path, ...] = (
@@ -83,6 +84,9 @@ _SUPPORTED_JD_EXTENSIONS = frozenset({".txt", ".md"})
 _STARTER_TARGETS: tuple[tuple[Path, Path, str], ...] = (
     (DEFAULT_PROFILE_PATH, EXAMPLE_PROFILE_PATH, "master_profile.example.json"),
     (DEFAULT_ENV_PATH, EXAMPLE_ENV_PATH, ".env.example"),
+    (EXAMPLE_ENV_PATH, EXAMPLE_ENV_PATH, ".env.example"),
+    (DEFAULT_TEMPLATE_PATH, DEFAULT_TEMPLATE_PATH, "ats_classic.docx"),
+    (DEFAULT_MODERN_TEMPLATE_PATH, DEFAULT_MODERN_TEMPLATE_PATH, "ats_modern.docx"),
 )
 
 BatchStatus = Literal["DONE", "SKIPPED", "FAILED"]
@@ -283,9 +287,14 @@ def main() -> None:
     """Local-first ATS-safe resume CLI."""
 
 
-def _read_starter_bytes(local_src: Path, bundled_name: str) -> tuple[bytes, str]:
+def _read_starter_bytes(
+    local_src: Path,
+    bundled_name: str,
+    *,
+    prefer_local: bool = True,
+) -> tuple[bytes, str]:
     try:
-        return read_starter_bytes(local_src, bundled_name)
+        return read_starter_bytes(local_src, bundled_name, prefer_local=prefer_local)
     except FileNotFoundError as exc:
         raise InitError(str(exc)) from exc
 
@@ -309,12 +318,20 @@ def initialize_workspace(*, force: bool = False) -> InitResult:
             created_dirs.append(directory)
 
     for dest, local_src, bundled_name in _STARTER_TARGETS:
+        if dest.is_dir():
+            raise InitError(f"Expected file path is occupied by a directory: {dest}")
         if dest.exists() and not force:
             skipped_files.append(dest)
             continue
 
         existed = dest.exists()
-        starter_bytes, origin = _read_starter_bytes(local_src, bundled_name)
+        # Self-named starter targets (e.g. templates/*.docx, .env.example) must read from
+        # bundled assets so `--force` restores defaults instead of copying the file onto itself.
+        starter_bytes, origin = _read_starter_bytes(
+            local_src,
+            bundled_name,
+            prefer_local=(dest != local_src),
+        )
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(starter_bytes)
         sources_used[dest] = origin
@@ -481,7 +498,10 @@ def init(
         bool,
         typer.Option(
             "--force",
-            help="Overwrite existing data/master_profile.json and .env with starter files.",
+            help=(
+                "Overwrite existing starter files (data/master_profile.json, .env, .env.example) "
+                "and default templates (templates/ats_classic.docx, templates/ats_modern.docx)."
+            ),
         ),
     ] = False,
 ) -> None:

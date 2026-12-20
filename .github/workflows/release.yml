@@ -58,6 +58,9 @@ jobs:
           cd "$TMPDIR_TEST"
           "$BIN" --help
           "$BIN" init
+          test -s "templates/ats_classic.docx"
+          test -s "templates/ats_modern.docx"
+          test -s ".env.example"
           "$BIN" render \
             --input data/master_profile.json \
             --template templates/ats_classic.docx \
@@ -78,6 +81,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "--help failed" }
             & $bin init
             if ($LASTEXITCODE -ne 0) { throw "init failed" }
+            foreach ($asset in @("templates/ats_classic.docx", "templates/ats_modern.docx", ".env.example")) {
+              if (-not (Test-Path $asset) -or ((Get-Item $asset).Length -eq 0)) { throw "missing or empty asset: $asset" }
+            }
             & $bin render --input data/master_profile.json --template templates/ats_classic.docx --output output/smoke_classic.docx
             if ($LASTEXITCODE -ne 0) { throw "render failed" }
             if (-not (Test-Path "output/smoke_classic.docx")) { throw "smoke output missing" }

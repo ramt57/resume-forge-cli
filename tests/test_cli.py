@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ import pytest
 from docx import Document
 from typer.testing import CliRunner
 
-from resume_forge.cli import app
+from resume_forge.cli import InitError, app, initialize_workspace
 from resume_forge.llm.base import LLMConnectionError, LLMProvider, SchemaValidationError, T
 from resume_forge.renderer import find_unrendered_markers
 from resume_forge.schema import TailoredResume
@@ -763,6 +764,12 @@ def test_cli_tailor_pdf_multipage_warns_by_default_and_fails_with_strict(
 # ---------------------------------------------------------------------------
 
 
+def _docx_zip_contents(path: Path) -> dict[str, bytes]:
+    """Read DOCX archive entries ignoring ZIP timestamps/headers for CI rebuild parity."""
+    with zipfile.ZipFile(path) as zf:
+        return {name: zf.read(name) for name in sorted(zf.namelist())}
+
+
 def test_starter_fallback_files_match_repo_root_examples() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     starter_dir = repo_root / "src" / "resume_forge" / "starter"
@@ -770,6 +777,12 @@ def test_starter_fallback_files_match_repo_root_examples() -> None:
         repo_root / "data" / "master_profile.example.json"
     ).read_bytes()
     assert (starter_dir / ".env.example").read_bytes() == (repo_root / ".env.example").read_bytes()
+    assert _docx_zip_contents(starter_dir / "ats_classic.docx") == _docx_zip_contents(
+        repo_root / "templates" / "ats_classic.docx"
+    )
+    assert _docx_zip_contents(starter_dir / "ats_modern.docx") == _docx_zip_contents(
+        repo_root / "templates" / "ats_modern.docx"
+    )
 
 
 def test_cli_init_empty_dir_uses_bundled_starter_and_prints_checklist(
@@ -788,11 +801,78 @@ def test_cli_init_empty_dir_uses_bundled_starter_and_prints_checklist(
         repo_root / "data" / "master_profile.example.json"
     ).read_bytes()
     assert (tmp_path / ".env").read_bytes() == (repo_root / ".env.example").read_bytes()
+    assert (tmp_path / ".env.example").read_bytes() == (repo_root / ".env.example").read_bytes()
+    assert _docx_zip_contents(tmp_path / "templates" / "ats_classic.docx") == _docx_zip_contents(
+        repo_root / "templates" / "ats_classic.docx"
+    )
+    assert _docx_zip_contents(tmp_path / "templates" / "ats_modern.docx") == _docx_zip_contents(
+        repo_root / "templates" / "ats_modern.docx"
+    )
     assert "Next Steps" in result.output
     assert "data/master_profile.json" in result.output
     assert ".env" in result.output
     assert "jds/" in result.output
     assert "resume-forge batch" in result.output
+
+
+def test_cli_init_templates_wheel_fallback_skip_and_force_restore(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Simulate a pip/uv wheel install (`_REPO_ROOT` has no templates) with skip & --force."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("resume_forge.resources._REPO_ROOT", tmp_path / "no_repo_checkout")
+
+    res_create = runner.invoke(app, ["init"])
+    assert res_create.exit_code == 0, res_create.output
+
+    classic_dest = tmp_path / "templates" / "ats_classic.docx"
+    modern_dest = tmp_path / "templates" / "ats_modern.docx"
+    env_example_dest = tmp_path / ".env.example"
+    orig_classic = _docx_zip_contents(classic_dest)
+    orig_modern = _docx_zip_contents(modern_dest)
+    orig_env_example = env_example_dest.read_bytes()
+    assert classic_dest.is_file() and modern_dest.is_file() and env_example_dest.is_file()
+
+    # User modifies classic template and .env.example -> `init` without --force must preserve both.
+    classic_dest.write_bytes(b"USER_MODIFIED_CLASSIC")
+    env_example_dest.write_text("# user customized example\n", encoding="utf-8")
+    res_skip = runner.invoke(app, ["init"])
+    assert res_skip.exit_code == 0, res_skip.output
+    assert classic_dest.read_bytes() == b"USER_MODIFIED_CLASSIC"
+    assert env_example_dest.read_text(encoding="utf-8") == "# user customized example\n"
+    assert "Skipped existing" in res_skip.output
+
+    # `init --force` must restore genuine bundled defaults (not self-overwrite).
+    res_force = runner.invoke(app, ["init", "--force"])
+    assert res_force.exit_code == 0, res_force.output
+    assert _docx_zip_contents(classic_dest) == orig_classic
+    assert _docx_zip_contents(modern_dest) == orig_modern
+    assert env_example_dest.read_bytes() == orig_env_example
+    assert "Overwrote" in res_force.output
+
+
+def test_cli_init_fails_when_starter_target_is_a_directory(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    colliding_dir = tmp_path / "templates" / "ats_classic.docx"
+    colliding_dir.mkdir(parents=True)
+
+    with pytest.raises(InitError, match="occupied by a directory"):
+        initialize_workspace(force=False)
+    with pytest.raises(InitError, match="occupied by a directory"):
+        initialize_workspace(force=True)
+
+    res_no_force = runner.invoke(app, ["init"])
+    assert res_no_force.exit_code == 1
+    assert "occupied by a directory" in res_no_force.output
+    assert "templates/ats_classic.docx" in res_no_force.output
+    assert colliding_dir.is_dir()
+
+    res_force = runner.invoke(app, ["init", "--force"])
+    assert res_force.exit_code == 1
+    assert "occupied by a directory" in res_force.output
+    assert colliding_dir.is_dir()
 
 
 def test_cli_init_prefers_local_examples_skips_existing_and_force_overwrites(

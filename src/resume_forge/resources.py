@@ -119,15 +119,21 @@ def read_starter_bytes(
     bundled_name: str,
     *,
     cwd: Path | None = None,
+    prefer_local: bool = True,
 ) -> tuple[bytes, str]:
-    """Read starter file bytes for `init` with CWD-first precedence.
+    """Read starter file bytes for `init` with optional CWD-first precedence.
+
+    When `prefer_local=False`, skips `cwd / local_src` and resolves exclusively from
+    bundled sources (PyInstaller `_MEIPASS`, `resume_forge.starter`, or `_REPO_ROOT`
+    in non-frozen source checkouts).
 
     Returns `(content_bytes, origin)` where `origin` is `"local"` or `"bundled"`.
     """
     base_dir = cwd if cwd is not None else Path.cwd()
-    local_candidate = local_src if local_src.is_absolute() else base_dir / local_src
-    if local_candidate.is_file():
-        return local_candidate.read_bytes(), "local"
+    if prefer_local:
+        local_candidate = local_src if local_src.is_absolute() else base_dir / local_src
+        if local_candidate.is_file():
+            return local_candidate.read_bytes(), "local"
 
     meipass = bundle_root()
     if meipass is not None:

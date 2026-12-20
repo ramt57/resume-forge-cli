@@ -11,9 +11,14 @@ from typing import Any
 
 import pytest
 from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Pt, RGBColor
 
 from resume_forge.renderer import (
     RenderError,
+    add_hyperlinks_to_docx_bytes,
     build_render_context,
     find_unrendered_markers,
     format_skill_category,
@@ -381,3 +386,245 @@ def test_load_resume_input_errors_on_empty_summary_pool_and_bad_json(tmp_path: P
 
     with pytest.raises(RenderError, match="not found"):
         load_resume_input(tmp_path / "does_not_exist.json")
+
+
+def _extract_hyperlinks(doc_bytes: bytes) -> dict[str, list[tuple[str, str]]]:
+    """Return {xml_part_name: [(display_text, target_url), ...]} for external hyperlinks."""
+    w_ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    r_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    found: dict[str, list[tuple[str, str]]] = {}
+
+    with zipfile.ZipFile(BytesIO(doc_bytes)) as zf:
+        names = set(zf.namelist())
+        for name in sorted(names):
+            if not name.startswith("word/") or not name.endswith(".xml") or "_rels/" in name:
+                continue
+            rels_name = f"word/_rels/{Path(name).name}.rels"
+            rels_map: dict[str, str] = {}
+            if rels_name in names:
+                rels_root = ET.fromstring(zf.read(rels_name))
+                for rel in rels_root:
+                    if rel.attrib.get("Type") == RT.HYPERLINK:
+                        rels_map[rel.attrib["Id"]] = rel.attrib["Target"]
+            root = ET.fromstring(zf.read(name))
+            links: list[tuple[str, str]] = []
+            for hl in root.iter(f"{w_ns}hyperlink"):
+                rid = hl.attrib.get(f"{r_ns}id")
+                target = rels_map.get(rid, "") if rid else ""
+                text = "".join(t.text or "" for t in hl.iter(f"{w_ns}t"))
+                links.append((text, target))
+            if links:
+                found[name] = links
+    return found
+
+
+def _doc_to_bytes(doc: Document) -> bytes:
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def test_add_hyperlinks_body_emails_schemes_punctuation_and_duplicates() -> None:
+    doc = Document()
+    doc.add_paragraph(
+        "Email alex@example.com or mailto:alex@example.com | "
+        "https://github.com/alex-dev and http://example.org/docs."
+    )
+    doc.add_paragraph(
+        "See (https://en.wikipedia.org/wiki/Python_(programming_language)), "
+        "ftp://files.example.com, javascript:alert(1), github.com/bare, "
+        "and repeat https://github.com/alex-dev; done!"
+    )
+    doc.add_paragraph("")
+
+    out_bytes = add_hyperlinks_to_docx_bytes(_doc_to_bytes(doc))
+    links_by_part = _extract_hyperlinks(out_bytes)
+    body_links = links_by_part["word/document.xml"]
+
+    assert body_links == [
+        ("https://github.com/alex-dev", "https://github.com/alex-dev"),
+        ("http://example.org/docs", "http://example.org/docs"),
+        (
+            "https://en.wikipedia.org/wiki/Python_(programming_language)",
+            "https://en.wikipedia.org/wiki/Python_(programming_language)",
+        ),
+        ("https://github.com/alex-dev", "https://github.com/alex-dev"),
+    ]
+    all_targets = [target for _, target in body_links]
+    assert all("mailto:" not in t and "@" not in t for t in all_targets)
+
+    # Confirm surrounding punctuation stayed as plain text outside hyperlinks.
+    parsed = Document(BytesIO(out_bytes))
+    assert parsed.paragraphs[0].text.endswith("http://example.org/docs.")
+    assert "alex@example.com" in parsed.paragraphs[0].text
+    assert "(https://en.wikipedia.org/wiki/Python_(programming_language))," in (
+        parsed.paragraphs[1].text
+    )
+    assert "https://github.com/alex-dev; done!" in parsed.paragraphs[1].text
+
+
+def test_add_hyperlinks_tables_nested_tables_and_merged_cells() -> None:
+    doc = Document()
+    table = doc.add_table(rows=2, cols=2)
+    merged = table.cell(0, 0).merge(table.cell(0, 1))
+    merged.text = "Merged https://merged.example.com and contact@example.com"
+
+    nested_cell = table.cell(1, 0)
+    nested_cell.text = "Outer https://outer.example.com"
+    inner = nested_cell.add_table(rows=1, cols=1)
+    inner.cell(0, 0).text = "Inner http://inner.example.com"
+    table.cell(1, 1).text = "Plain text only"
+
+    out_bytes = add_hyperlinks_to_docx_bytes(_doc_to_bytes(doc))
+    body_links = _extract_hyperlinks(out_bytes)["word/document.xml"]
+
+    assert body_links == [
+        ("https://merged.example.com", "https://merged.example.com"),
+        ("https://outer.example.com", "https://outer.example.com"),
+        ("http://inner.example.com", "http://inner.example.com"),
+    ]
+
+
+def test_add_hyperlinks_headers_footers_and_no_phantom_parts() -> None:
+    # Document without custom headers/footers must not gain header/footer XML parts.
+    plain_doc = Document()
+    plain_doc.add_paragraph("Visit https://plain.example.com")
+    plain_out = add_hyperlinks_to_docx_bytes(_doc_to_bytes(plain_doc))
+    with zipfile.ZipFile(BytesIO(plain_out)) as zf:
+        header_footer_parts = [
+            n
+            for n in zf.namelist()
+            if n.startswith(("word/header", "word/footer")) and n.endswith(".xml")
+        ]
+    assert header_footer_parts == []
+
+    # Document with explicit header and footer links gets hyperlinks in each owning part.
+    hf_doc = Document()
+    hf_doc.add_paragraph("Body https://body.example.com")
+    section = hf_doc.sections[0]
+    section.header.is_linked_to_previous = False
+    section.header.paragraphs[0].text = "Header https://header.example.com | h@example.com"
+    section.footer.is_linked_to_previous = False
+    section.footer.paragraphs[0].text = "Footer http://footer.example.com"
+
+    hf_out = add_hyperlinks_to_docx_bytes(_doc_to_bytes(hf_doc))
+    links_by_part = _extract_hyperlinks(hf_out)
+
+    assert links_by_part["word/document.xml"] == [
+        ("https://body.example.com", "https://body.example.com")
+    ]
+    header_links = [
+        item for name, items in links_by_part.items() if "header" in name for item in items
+    ]
+    footer_links = [
+        item for name, items in links_by_part.items() if "footer" in name for item in items
+    ]
+    assert header_links == [("https://header.example.com", "https://header.example.com")]
+    assert footer_links == [("http://footer.example.com", "http://footer.example.com")]
+
+
+def test_add_hyperlinks_preserves_exact_styling_split_runs_and_existing_links() -> None:
+    doc = Document()
+    p = doc.add_paragraph()
+
+    # Styled URL split across two runs with distinct colors/bold/italic/underline=False.
+    r1 = p.add_run("https://split.")
+    r1.font.name = "Georgia"
+    r1.font.size = Pt(10.5)
+    r1.font.bold = True
+    r1.font.color.rgb = RGBColor(0x1E, 0x3A, 0x5F)
+    r1.font.underline = False
+
+    r2 = p.add_run("example.com/path")
+    r2.font.name = "Georgia"
+    r2.font.size = Pt(10.5)
+    r2.font.italic = True
+    r2.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
+
+    p.add_run(" and existing: ")
+
+    # Pre-existing OOXML hyperlink must NOT be double-wrapped.
+    existing_rid = doc.part.relate_to(
+        "https://existing.example.com", RT.HYPERLINK, is_external=True
+    )
+    hl = OxmlElement("w:hyperlink")
+    hl.set(qn("r:id"), existing_rid)
+    hl_run = OxmlElement("w:r")
+    hl_t = OxmlElement("w:t")
+    hl_t.text = "https://existing.example.com"
+    hl_run.append(hl_t)
+    hl.append(hl_run)
+    p._p.append(hl)
+
+    p.add_run(" plus https://after.example.com")
+
+    out_bytes = add_hyperlinks_to_docx_bytes(_doc_to_bytes(doc))
+    body_links = _extract_hyperlinks(out_bytes)["word/document.xml"]
+    assert body_links == [
+        ("https://split.example.com/path", "https://split.example.com/path"),
+        ("https://existing.example.com", "https://existing.example.com"),
+        ("https://after.example.com", "https://after.example.com"),
+    ]
+
+    # Verify zero nested <w:hyperlink> elements and exact <w:rPr> preservation on split runs.
+    parsed = Document(BytesIO(out_bytes))
+    p_elm = parsed.paragraphs[0]._p
+    hyperlinks = p_elm.findall(qn("w:hyperlink"))
+    assert len(hyperlinks) == 3
+    for h_elm in hyperlinks:
+        assert h_elm.findall(f".//{qn('w:hyperlink')}") == []
+
+    first_hl_runs = hyperlinks[0].findall(qn("w:r"))
+    assert len(first_hl_runs) == 2
+
+    def _rpr_info(r_elm: Any) -> dict[str, Any]:
+        rpr = r_elm.find(qn("w:rPr"))
+        assert rpr is not None
+        fonts = rpr.find(qn("w:rFonts"))
+        sz = rpr.find(qn("w:sz"))
+        color = rpr.find(qn("w:color"))
+        return {
+            "font": fonts.get(qn("w:ascii")) if fonts is not None else None,
+            "sz": sz.get(qn("w:val")) if sz is not None else None,
+            "color": color.get(qn("w:val")) if color is not None else None,
+            "bold": rpr.find(qn("w:b")) is not None,
+            "italic": rpr.find(qn("w:i")) is not None,
+            "u": rpr.find(qn("w:u")).get(qn("w:val")) if rpr.find(qn("w:u")) is not None else None,
+        }
+
+    assert _rpr_info(first_hl_runs[0]) == {
+        "font": "Georgia",
+        "sz": "21",
+        "color": "1E3A5F",
+        "bold": True,
+        "italic": False,
+        "u": "none",
+    }
+    assert _rpr_info(first_hl_runs[1]) == {
+        "font": "Georgia",
+        "sz": "21",
+        "color": "333333",
+        "bold": False,
+        "italic": True,
+        "u": None,
+    }
+
+
+def test_render_resume_creates_clickable_urls_and_leaves_email_plain_text(tmp_path: Path) -> None:
+    resume = TailoredResume.model_validate(_sample_tailored_payload())
+    template_path = Path("templates/ats_classic.docx")
+    output_path = tmp_path / "rendered_links.docx"
+
+    render_resume(resume, template_path, output_path)
+    doc_bytes = output_path.read_bytes()
+    links = _extract_hyperlinks(doc_bytes).get("word/document.xml", [])
+    targets = [target for _, target in links]
+
+    assert str(resume.basics.linkedin) in targets
+    assert str(resume.basics.github) in targets
+    for project in resume.projects:
+        if project.link:
+            assert str(project.link) in targets
+    assert all("mailto:" not in target for target in targets)
+    assert all(str(resume.basics.email) not in target for target in targets)
+

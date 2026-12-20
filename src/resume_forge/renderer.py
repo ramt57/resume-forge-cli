@@ -6,13 +6,19 @@ import json
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+from copy import deepcopy
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal
 
 import jinja2
+from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.parts.hdrftr import FooterPart, HeaderPart
 from docxtpl import DocxTemplate
 from pydantic import ValidationError
 
@@ -36,6 +42,15 @@ _WORD_XML_PART_PATTERN = re.compile(
 )
 _UNRENDERED_MARKER_PATTERN = re.compile(r"\{\{.*?\}\}|\{%.*?%\}|\{\{|\}\}|\{%|%\}")
 _W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_XML_SPACE_ATTR = "{http://www.w3.org/XML/1998/namespace}space"
+_URL_PATTERN = re.compile(r"(?<![A-Za-z0-9+@.-])https?://[^\s<>\"'{}|\\^\[\]`]+")
+_TRAILING_URL_PUNCT = frozenset(".,;:!?")
+_TAG_P = qn("w:p")
+_TAG_R = qn("w:r")
+_TAG_RPR = qn("w:rPr")
+_TAG_T = qn("w:t")
+_TAG_HYPERLINK = qn("w:hyperlink")
+_ATTR_R_ID = qn("r:id")
 
 def format_skill_category(key: str) -> str:
     """Convert a snake_case skill category key into Title Case, passing pre-cased keys verbatim."""
@@ -261,6 +276,171 @@ def find_unrendered_markers(doc_bytes: bytes) -> list[str]:
     return markers
 
 
+def _trim_url_end(raw_url: str) -> str:
+    """Strip trailing sentence punctuation and unmatched closing brackets/parens from a URL."""
+    url = raw_url
+    while url:
+        last = url[-1]
+        if (
+            last in _TRAILING_URL_PUNCT
+            or (last == ")" and url.count(")") > url.count("("))
+            or (last == "]" and url.count("]") > url.count("["))
+        ):
+            url = url[:-1]
+        else:
+            break
+    if url in {"http://", "https://"}:
+        return ""
+    return url
+
+
+def _find_url_spans(text: str) -> list[tuple[int, int, str]]:
+    """Return non-overlapping (start, end, url) spans for plain-text HTTP/HTTPS URLs."""
+    spans: list[tuple[int, int, str]] = []
+    for match in _URL_PATTERN.finditer(text):
+        cleaned = _trim_url_end(match.group(0))
+        if cleaned:
+            start = match.start()
+            spans.append((start, start + len(cleaned), cleaned))
+    return spans
+
+
+def _is_plain_text_run(elm: Any) -> bool:
+    """Return True when a `<w:r>` element contains only optional `<w:rPr>` and `<w:t>` nodes."""
+    if elm.tag != _TAG_R:
+        return False
+    return all(child.tag in (_TAG_RPR, _TAG_T) for child in elm)
+
+
+def _make_text_run(text: str, rpr_template: Any | None) -> Any:
+    """Build a `<w:r>` node with a deep copy of `rpr_template` and `text`."""
+    run = OxmlElement("w:r")
+    if rpr_template is not None:
+        run.append(deepcopy(rpr_template))
+    t_elm = OxmlElement("w:t")
+    t_elm.text = text
+    if text != text.strip():
+        t_elm.set(_XML_SPACE_ATTR, "preserve")
+    run.append(t_elm)
+    return run
+
+
+def _build_segment_runs(
+    run_entries: list[tuple[int, int, str, Any | None]],
+    seg_start: int,
+    seg_end: int,
+) -> list[Any]:
+    """Materialize `<w:r>` nodes for `[seg_start, seg_end)` preserving original `<w:rPr>`."""
+    built: list[Any] = []
+    for r_start, r_end, r_text, rpr in run_entries:
+        ov_start = max(seg_start, r_start)
+        ov_end = min(seg_end, r_end)
+        if ov_start >= ov_end:
+            continue
+        piece = r_text[ov_start - r_start : ov_end - r_start]
+        if piece:
+            built.append(_make_text_run(piece, rpr))
+    return built
+
+
+def _hyperlink_run_group(p_elm: Any, group: list[Any], part: Any) -> None:
+    """Replace URL spans inside a contiguous plain-text `<w:r>` group with `<w:hyperlink>`."""
+    run_entries: list[tuple[int, int, str, Any | None]] = []
+    cursor = 0
+    for r_elm in group:
+        r_text = "".join(t.text or "" for t in r_elm.findall(_TAG_T))
+        rpr = r_elm.find(_TAG_RPR)
+        run_entries.append((cursor, cursor + len(r_text), r_text, rpr))
+        cursor += len(r_text)
+
+    combined = "".join(entry[2] for entry in run_entries)
+    spans = _find_url_spans(combined)
+    if not spans:
+        return
+
+    replacements: list[Any] = []
+    pos = 0
+    for url_start, url_end, url in spans:
+        if pos < url_start:
+            replacements.extend(_build_segment_runs(run_entries, pos, url_start))
+        hl_runs = _build_segment_runs(run_entries, url_start, url_end)
+        if hl_runs:
+            rid = part.relate_to(url, RT.HYPERLINK, is_external=True)
+            hl_elm = OxmlElement("w:hyperlink")
+            hl_elm.set(_ATTR_R_ID, rid)
+            for hl_run in hl_runs:
+                hl_elm.append(hl_run)
+            replacements.append(hl_elm)
+        pos = url_end
+
+    if pos < len(combined):
+        replacements.extend(_build_segment_runs(run_entries, pos, len(combined)))
+
+    insert_idx = p_elm.index(group[0])
+    for r_elm in group:
+        p_elm.remove(r_elm)
+    for offset, node in enumerate(replacements):
+        p_elm.insert(insert_idx + offset, node)
+
+
+def _hyperlink_paragraph(p_elm: Any, part: Any) -> None:
+    """Convert plain-text HTTP/HTTPS URLs inside direct `<w:r>` children of `p_elm`."""
+    groups: list[list[Any]] = []
+    current: list[Any] = []
+    for child in list(p_elm):
+        if child.tag == _TAG_HYPERLINK:
+            if current:
+                groups.append(current)
+                current = []
+            continue
+        if _is_plain_text_run(child):
+            current.append(child)
+        else:
+            if current:
+                groups.append(current)
+                current = []
+    if current:
+        groups.append(current)
+
+    for group in groups:
+        _hyperlink_run_group(p_elm, group, part)
+
+
+def add_hyperlinks_to_docx_bytes(doc_bytes: bytes) -> bytes:
+    """Convert plain-text HTTP/HTTPS URLs in a DOCX archive into clickable OOXML hyperlinks.
+
+    Scans body paragraphs, table cells (including nested tables), and all attached header/footer
+    parts while leaving email addresses and non-HTTP(S) schemes as plain text, preserving each
+    run's exact `<w:rPr>` formatting unchanged, and skipping existing `<w:hyperlink>` nodes.
+    """
+    try:
+        doc = Document(BytesIO(doc_bytes))
+    except (PackageNotFoundError, zipfile.BadZipFile, ValueError, OSError) as exc:
+        raise RenderError(f"Rendered output is not a valid .docx archive: {exc}") from exc
+
+    parts_to_scan: list[Any] = [doc.part]
+    seen_partnames: set[str] = {str(doc.part.partname)}
+    for rel_part in doc.part.related_parts.values():
+        if isinstance(rel_part, (HeaderPart, FooterPart)):
+            partname = str(rel_part.partname)
+            if partname not in seen_partnames:
+                seen_partnames.add(partname)
+                parts_to_scan.append(rel_part)
+
+    # Keep element references (not bare `id()`) so lxml proxy GC cannot alias memory addresses.
+    seen_p_elms: set[Any] = set()
+    for part in parts_to_scan:
+        for p_elm in part.element.iter(_TAG_P):
+            if p_elm in seen_p_elms:
+                continue
+            seen_p_elms.add(p_elm)
+            _hyperlink_paragraph(p_elm, part)
+
+    out_buffer = BytesIO()
+    doc.save(out_buffer)
+    return out_buffer.getvalue()
+
+
 def render_resume(resume: TailoredResume, template_path: Path, output_path: Path) -> Path:
     """Render a TailoredResume into a DOCX file after verifying zero unrendered markers."""
     if not template_path.exists():
@@ -297,6 +477,8 @@ def render_resume(resume: TailoredResume, template_path: Path, output_path: Path
             f"Unrendered template markers detected after rendering '{template_path}': {joined}"
         )
 
+    linked_bytes = add_hyperlinks_to_docx_bytes(rendered_bytes)
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_bytes(rendered_bytes)
+    output_path.write_bytes(linked_bytes)
     return output_path

@@ -51,6 +51,21 @@ def test_release_workflow_is_valid_yaml_and_matches_contract() -> None:
     assert "render" in commands
     assert "output/smoke_classic.docx" in commands
 
+    unix_smoke = next(
+        str(s.get("run", ""))
+        for s in steps
+        if "Smoke-test compiled binary offline (Unix)" in str(s.get("name", ""))
+    )
+    windows_smoke = next(
+        str(s.get("run", ""))
+        for s in steps
+        if "Smoke-test compiled binary offline (Windows)" in str(s.get("name", ""))
+    )
+    for asset in ("templates/ats_classic.docx", "templates/ats_modern.docx", ".env.example"):
+        assert f'test -s "{asset}"' in unix_smoke
+        assert asset in windows_smoke
+        assert "Length -eq 0" in windows_smoke
+
     release_job = jobs["release"]
     assert release_job["needs"] == "build"
     assert "refs/tags/v" in str(release_job["if"])
