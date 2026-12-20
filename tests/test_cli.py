@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import zipfile
 from pathlib import Path
@@ -2174,5 +2175,6 @@ def test_cli_help_lists_version_option() -> None:
     result = runner.invoke(app, ["--help"])
 
     assert result.exit_code == 0, result.output
-    assert "--version" in result.output
-    assert "-V" in result.output
+    plain_output = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--version" in plain_output
+    assert "-V" in plain_output
